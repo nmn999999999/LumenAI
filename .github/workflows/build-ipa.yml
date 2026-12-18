@@ -209,7 +209,7 @@ jobs:
                 --repo "$GITHUB_REPOSITORY" \
                 --pattern "$FW_ASSET" \
                 --dir /tmp/fw --clobber; then
-            echo "::error::拉取框架包失败：tag=$FW_TAG asset=$FW_ASSET。"
+            echo "::error::拉取框架包失败：tag=$FW_TAG asset=${FW_ASSET}。"
             echo "::error::请先按工作流头部注释，把 llama/ssh/SherpaOnnxC 打成 $FW_ASSET 传到该 Release。"
             exit 1
           fi
@@ -356,17 +356,17 @@ jobs:
           pty=$(awk '/_ios_pty_init6$/ {print $1; exit}' "$RUNNER_TEMP/ordered-symbols.txt")
           [ -n "$devpts" ] && [ -n "$pty" ] || { echo "::error::找不到 devpts/ios_pty 的 initcall 符号"; exit 1; }
           if [ "$((16#$devpts))" -ge "$((16#$pty))" ]; then
-            echo "::error::initcall 顺序反了（devpts=$devpts >= ios_pty=$pty）—— 内核会 panic 在挂 devpts 上"
+            echo "::error::initcall 顺序反了（devpts=$devpts >= ios_pty=${pty}）—— 内核会 panic 在挂 devpts 上"
             exit 1
           fi
           echo "✅ initcall 顺序：devpts($devpts) 先于 ios_pty($pty)"
 
-          align=$(otool -l "$BIN" | awk '/sectname __percpu_first/ {f=1} f && /align/ {print $2; f=0}')
+          align=$(otool -l "$BIN" | awk '$1 == "sectname" {target = ($2 == "__percpu_first")} target && $1 == "align" {print $2; target=0}')
           if [ "$align" != "2^12" ]; then
-            echo "::error::__percpu_first 没页对齐（align=$align）—— 内核第一条断言就会 panic"
+            echo "::error::__percpu_first 没页对齐（align=${align}）—— 内核第一条断言就会 panic"
             exit 1
           fi
-          echo "✅ __percpu_first 页对齐（$align）"
+          echo "✅ __percpu_first 页对齐（${align}）"
 
       # 检测是否配置了签名 Secrets
       - name: Check signing availability
