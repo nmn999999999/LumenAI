@@ -11,7 +11,7 @@ struct SkillsMarketView: View {
     @State private var showingInstalledTab = false
 
     var body: some View {
-        NavigationView {
+        Group {
             VStack(spacing: 0) {
                 // 顶部标签选择器
                 Picker("分类", selection: $selectedTab) {
@@ -72,7 +72,7 @@ struct SkillsMarketView: View {
                     icon: "star"
                 )
             } else {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 16) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 164))], spacing: 16) {
                     ForEach(Array(recommended), id: \.id) { update in
                         MarketSkillCard(update: update, installingID: installingID) {
                             installOrUpdate(update)
@@ -415,7 +415,7 @@ struct AllSkillsMarketView: View {
     @State private var installingID: String?
 
     var body: some View {
-        NavigationView {
+        Group {
             List {
                 ForEach(filteredUpdates(), id: \.id) { update in
                     MarketSkillRow(update: update, installingID: installingID) {

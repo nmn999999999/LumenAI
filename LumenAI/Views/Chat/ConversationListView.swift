@@ -8,24 +8,35 @@ struct ConversationListView: View {
     /// 没有确认也没有撤销 —— 而同一 App 里删「全部」对话反倒是有确认框的，
     /// 危险程度不一致会让用户误以为这里的删除都是安全的。
     @State private var pendingDelete: Conversation?
+    @State private var query = ""
 
     var body: some View {
         NavigationStack {
+            let visible = chatStore.conversations.filter { conversation in
+                query.isEmpty || conversation.title.localizedCaseInsensitiveContains(query)
+                    || conversation.modelName?.localizedCaseInsensitiveContains(query) == true
+            }
             List {
-                ForEach(chatStore.conversations) { conv in
+                ForEach(visible) { conv in
                     Button {
                         chatStore.currentConversationID = conv.id
                         dismiss()
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(conv.title)
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            HStack(spacing: 6) {
-                                if let model = conv.modelName {
-                                    ModelBadge(text: model)
+                            HStack {
+                                Text(conv.title)
+                                    .font(.body.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                Spacer()
+                                if conv.id == chatStore.currentConversationID {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
                                 }
+                            }
+                            if let model = conv.modelName {
+                                Text(model).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            HStack(spacing: 6) {
                                 Text("\(conv.messages.count) 条")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -34,17 +45,21 @@ struct ConversationListView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(conv.id == chatStore.currentConversationID ? .isSelected : [])
                 }
                 .onDelete { indexSet in
                     // 一次滑动只可能是连续的一段；只对第一项弹确认，
                     // 避免多选删除时连弹多个对话框。
-                    guard let first = indexSet.map({ chatStore.conversations[$0] }).first else { return }
-                    pendingDelete = first
+                    guard let index = indexSet.first, visible.indices.contains(index) else { return }
+                    pendingDelete = visible[index]
                 }
             }
-            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
+            .searchable(text: $query, prompt: t("搜索标题或模型"))
             .glassScrollEdges()
             .overlay {
                 if chatStore.conversations.isEmpty {
@@ -53,6 +68,8 @@ struct ConversationListView: View {
                         systemImage: "bubble.left.and.bubble.right",
                         description: Text("点击右上角新建对话")
                     )
+                } else if visible.isEmpty {
+                    ContentUnavailableView.search(text: query)
                 }
             }
             .navigationTitle("历史对话")

@@ -16,7 +16,8 @@ struct PluginsView: View {
             installedSection
             remoteSection
         }
-        .scrollContentBackground(.hidden)
+        .listStyle(.insetGrouped)
+        .refreshable { await pluginManager.checkForUpdates() }
         .glassScrollEdges()
         .navigationTitle("模块 / JS 插件")
         .navigationBarTitleDisplayMode(.inline)

@@ -172,7 +172,9 @@ schemes:
         # 需要 meson/ninja/zig；缺失时脚本会失败，链接阶段即报错，提示明确。
         - name: 构建 iSH 引擎静态库（Linux 模式）
           script: |
-            /bin/bash "$SRCROOT/scripts/build-ish-libs.sh"
+            if [ "${LUMEN_ISH_PREBUILT:-}" != "YES" ] || [ ! -s "$SRCROOT/third_party/ish/build/ReleaseLinux-iphoneos/liblumen-linux.a" ]; then
+              ISH_BUILD_LINUX=1 ISH_SKIP_NOTLINUX=1 /bin/bash "$SRCROOT/scripts/build-ish-libs.sh"
+            fi
           settingsTarget: LumenAI
     run:
       config: Debug

@@ -40,14 +40,32 @@ struct FilesView: View {
         NavigationStack {
             List {
                 if path.isEmpty {
-                    logsSection
+                    Section {
+                        NavigationLink {
+                            BrowserView()
+                        } label: {
+                            Label(t("浏览器"), systemImage: "safari")
+                        }
+                        Button { showShell = true } label: {
+                            Label(t("终端 / Linux 模式"), systemImage: "terminal")
+                        }
+                        .foregroundStyle(.primary)
+                        NavigationLink {
+                            List { logsSection }
+                                .navigationTitle(t("AI 操作记录"))
+                                .navigationBarTitleDisplayMode(.inline)
+                                .refreshable { reload() }
+                        } label: {
+                            Label(t("AI 操作记录"), systemImage: "clock.arrow.circlepath")
+                        }
+                    }
                 }
                 fileSection
             }
-            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
             .glassScrollEdges()
-            .navigationTitle(path.isEmpty ? t("文件") : path.last!)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(path.last ?? t("工作区"))
+            .navigationBarTitleDisplayMode(path.isEmpty ? .large : .inline)
             .toolbar { toolbarContent }
             .refreshable { reload() }
             .onAppear { reload() }
@@ -144,18 +162,21 @@ struct FilesView: View {
     private var fileSection: some View {
         Section {
             if entries.isEmpty {
-                Text(path.isEmpty
-                     ? "工作区为空。可从右上角导入文件，或让 AI 创建与编辑。"
-                     : "此目录为空。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label(t("此文件夹为空"), systemImage: "folder")
+                } actions: {
+                    Button(t("导入文件")) { showImporter = true }
+                        .buttonStyle(.bordered)
+                }
             }
             ForEach(entries, id: \.path) { entry in
                 row(entry)
             }
         } header: {
-            if !path.isEmpty {
-                Text(path.joined(separator: " / "))
+            HStack {
+                Text(path.isEmpty ? t("文件") : path.joined(separator: " / "))
+                Spacer()
+                Text(entries.count, format: .number).monospacedDigit()
             }
         }
     }
@@ -166,7 +187,7 @@ struct FilesView: View {
             Button {
                 path.append(entry.path.components(separatedBy: "/").last ?? entry.path)
             } label: {
-                label(entry, systemImage: "folder.fill", tint: .orange)
+                label(entry, systemImage: "folder.fill", tint: .accentColor)
             }
             .buttonStyle(.plain)
             .swipeActions(edge: .trailing) {
@@ -243,8 +264,6 @@ struct FilesView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("AI 操作记录")
         }
     }
 
@@ -264,12 +283,9 @@ struct FilesView: View {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                showShell = true
-            } label: {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
+            if !path.isEmpty {
+                Button(t("终端"), systemImage: "terminal") { showShell = true }
             }
-            .accessibilityLabel(t("终端"))
 
             Menu {
                 Button(t("新建文件夹"), systemImage: "folder.badge.plus") {
@@ -285,7 +301,7 @@ struct FilesView: View {
                     showImporter = true
                 }
             } label: {
-                Image(systemName: "plus.circle.fill")
+                Image(systemName: "plus").accessibilityLabel(t("新建或导入"))
             }
         }
     }
@@ -362,9 +378,8 @@ struct FilesView: View {
             case .newFolder:
                 try FileManagerService.shared.makeDirectory(join(name))
             case .newFile:
-                var final = name
-                if !final.contains(".") { final += ".txt" }
-                try FileManagerService.shared.write(join(final), content: "")
+                let filename = name.contains(".") ? name : name + ".txt"
+                try FileManagerService.shared.write(join(filename), content: "")
             case .rename(let old):
                 let dir = (old as NSString).deletingLastPathComponent
                 let dest = dir.isEmpty ? name : dir + "/" + name

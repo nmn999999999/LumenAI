@@ -10,6 +10,46 @@ struct ProvidersView: View {
     @EnvironmentObject private var chatStore: ChatStore
     @ObservedObject private var providerStore = ProviderStore.shared
     @ObservedObject private var assistantStore = AssistantStore.shared
+    @State private var category: Category = .providers
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private enum Category: String, CaseIterable {
+        case providers = "提供商", assistants = "助手", extensions = "扩展", backup = "备份"
+    }
+
+    private var categoryPicker: some View {
+        Picker(t("服务"), selection: $category) {
+            ForEach(Category.allCases, id: \.self) { option in
+                Text(t(option.rawValue)).tag(option)
+            }
+        }
+    }
+
+    private var serviceList: some View {
+        List {
+            Section {
+                if typeSize.isAccessibilitySize || L10n.current == "en" {
+                    categoryPicker.pickerStyle(.menu)
+                } else {
+                    categoryPicker.pickerStyle(.segmented)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+            }
+            switch category {
+            case .providers: providerSection
+            case .assistants: assistantSection
+            case .extensions:
+                pluginSection
+                mcpSection
+            case .backup:
+                backupSection
+                aboutSection
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+    }
 
     @State private var editingProvider: ChatProvider?
     @State private var addingProvider = false
@@ -41,26 +81,13 @@ struct ProvidersView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                providerSection
-                assistantSection
-                mcpSection
-                pluginSection
-                backupSection
-                aboutSection
-            }
-            // 玻璃化：列表不带自己的不透明底色，透出窗口渐变背景；
-            // 滚动到边缘显示玻璃高光。
-            .scrollContentBackground(.hidden)
+            serviceList
             .glassScrollEdges()
             .navigationTitle(t("服务"))
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        addingProvider = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .accessibilityLabel(t("添加 Provider"))
+                    if category == .providers {
+                        Button(t("添加 Provider"), systemImage: "plus") { addingProvider = true }
                     }
                     Menu {
                         Button(t("重置内置"), systemImage: "arrow.counterclockwise") {
@@ -214,6 +241,11 @@ struct ProvidersView: View {
                     onTest: { testProvider(provider) },
                     onDelete: { pendingDeleteProvider = provider }
                 )
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(t("编辑"), systemImage: "pencil") { editingProvider = provider }
+                    Button(t("测试连接"), systemImage: "bolt") { testProvider(provider) }
+                        .tint(.indigo)
+                }
             }
         } header: {
             Text(t("Provider 管理"))
@@ -585,7 +617,7 @@ private struct ProviderRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(provider.name)
-                            .font(.subheadline.weight(.semibold))
+                            .font(.headline)
                         if provider.isBuiltIn {
                             Text(t("内置"))
                                 .font(.caption2)
@@ -595,7 +627,7 @@ private struct ProviderRow: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !provider.enabled {
-                            Text("OFF")
+                            Text(t("已停用"))
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.orange)
                         }
@@ -605,8 +637,8 @@ private struct ProviderRow: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Text(keyStatus)
-                        .font(.caption2)
-                        .foregroundStyle(provider.hasKey ? .green : .orange)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
 
@@ -622,6 +654,7 @@ private struct ProviderRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
             Button(t("编辑"), systemImage: "pencil") { onEdit() }
             Button(t("测试连接"), systemImage: "bolt") { onTest() }

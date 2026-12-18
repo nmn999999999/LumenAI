@@ -15,6 +15,28 @@ struct SettingsView: View {
     /// Kokoro 语音模型删除确认（约 175 MB，删了要重下）
     @State private var showKokoroDeleteConfirm = false
     @FocusState private var focusedField: Field?
+    @State private var query = ""
+    @State private var showTerminal = false
+
+    private enum Topic: String {
+        case display = "显示设置", speech = "语言 / 朗读", memory = "长期记忆", prompt = "系统提示词"
+        case api = "API 模式", generation = "生成参数", ram = "内存优化（RAM）"
+        case agent = "Agent 智能体", tools = "工具", search = "搜索服务", modules = "模块设置"
+        case shell = "终端 / Linux 模式", ssh = "SSH 连接", cloud = "S3 云备份"
+        case updates = "软件更新", diagnostics = "开发者诊断", about = "关于", data = "数据管理"
+    }
+
+    private struct Item: Identifiable {
+        let id: Topic
+        let icon: String
+        let terms: String
+
+        init(_ topic: Topic, _ icon: String, _ terms: String) {
+            id = topic
+            self.icon = icon
+            self.terms = terms
+        }
+    }
     
     private enum Field: Hashable {
         case apiEndpoint, apiKey, apiModel, systemPrompt
@@ -55,45 +77,152 @@ struct SettingsView: View {
         }
     }
 
+    private struct Category: Identifiable {
+        let id: String
+        let items: [Item]
+    }
+
+    private var categories: [Category] {
+        let groups = [
+            Category(id: "对话与个性化", items: [
+                Item(.display, "paintpalette", "主题 外观 思考 屏幕常亮 theme appearance keep awake"),
+                Item(.speech, "waveform", "语音 音色 TTS CosyVoice Kokoro voice"),
+                Item(.memory, "brain.head.profile", "笔记 提炼 人设 世界观 指令 persona notes instructions"),
+                Item(.prompt, "text.quote", "策略 变量 strategy variables")
+            ]),
+            Category(id: "模型与性能", items: [
+                Item(.api, "cloud", "端点 密钥 模型 温度 OpenAI Key Token"),
+                Item(.generation, "slider.horizontal.3", "温度 上下文 Metal GPU Top-P Top-K Token temperature context"),
+                Item(.ram, "memorychip", "释放 缓存 cache")
+            ]),
+            Category(id: "智能体与扩展", items: [
+                Item(.agent, "cpu", "推理 循环 审批 reasoning"),
+                Item(.tools, "wrench.and.screwdriver", "权限 调用 permissions"),
+                Item(.search, "magnifyingglass", "联网 web"),
+                Item(.modules, "puzzlepiece.extension", "插件 plugins")
+            ]),
+            Category(id: "连接与存储", items: [
+                Item(.shell, "terminal", "iSH Shell Alpine"),
+                Item(.ssh, "network", "远程 主机 host"),
+                Item(.cloud, "externaldrive", "S3 备份 恢复 AWS MinIO COS OSS backup restore")
+            ]),
+            Category(id: "应用与数据", items: [
+                Item(.updates, "arrow.triangle.2.circlepath", "版本 灰度 version"),
+                Item(.diagnostics, "stethoscope", "性能 测试 benchmark Linux"),
+                Item(.about, "info.circle", "LumenAI 版本 version"),
+                Item(.data, "internaldrive", "清除 删除 重置 reset delete")
+            ])
+        ]
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return groups.compactMap { group in
+            let matches = group.items.filter { item in
+                let title = item.id.rawValue
+                let keywords = "\(group.id) \(t(group.id)) \(title) \(t(title)) \(item.terms)"
+                return term.isEmpty || keywords.localizedCaseInsensitiveContains(term)
+            }
+            return matches.isEmpty ? nil : Category(id: group.id, items: matches)
+        }
+    }
+
     var body: some View {
+        let results = categories
         NavigationStack {
-            ScrollView {
-                // LazyVStack（v0.3.73）：设置页 15 张卡全部急切布局时，body 求值 +
-                // layout 会把主线程顶过 461ms（UIKit-runloop 卡顿报告里的最大嫌疑，
-                // SettingsView.body.getter 占了 46 个采样里的一半）。懒加载后
-                // 屏幕外的卡片不参与首帧计算，切页/滚动都轻了。
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    apiModeCard
-                    generationCard
-                    displayCard
-                    memoryCard
-                    longTermMemoryCard
-                    systemPromptCard
-                    toolsCard
-                    agentCard
-                    FeaturesCard
-                    cloudStorageCard
-                    updateCard
-                    searchCard
-                    shellCard
-                    sshCard
-                    moduleSettingsCard
-                    diagnosticsCard
-                    aboutCard
-                    dangerZone
+            List(results) { group in
+                Section(t(group.id)) {
+                    ForEach(group.items) { item in
+                        NavigationLink(value: item.id) {
+                            LabeledContent {
+                                summary(item.id)
+                            } label: {
+                                Label(t(item.id.rawValue), systemImage: item.icon)
+                            }
+                            .frame(minHeight: 34)
+                        }
+                    }
                 }
-                .padding(14)
             }
-            .background(theme.current.pageBackground(for: colorScheme))
-            .glassScrollEdges()
-            .navigationTitle("设置")
-            .scrollDismissesKeyboard(.interactively)
-            .onTapGesture {
-                focusedField = nil
+            .listStyle(.insetGrouped)
+            .navigationTitle(t("设置"))
+            .searchable(text: $query, prompt: t("搜索设置"))
+            .overlay {
+                if results.isEmpty { ContentUnavailableView.search(text: query) }
             }
-            // 记忆可能在聊天过程中被 AI 改过（note 工具），每次进设置页都重新扫一次磁盘，
-            // 否则这里显示的是上次进页面时的旧列表。
-            .onAppear { noteStore.refresh() }
+            .navigationDestination(for: Topic.self) { topic in
+                ScrollView {
+                    VStack(spacing: 16) { detail(topic) }
+                        .frame(maxWidth: 680)
+                        .padding(16)
+                }
+                .frame(maxWidth: .infinity)
+                .background(theme.current.pageBackground(for: colorScheme))
+                .navigationTitle(t(topic.rawValue))
+                .navigationBarTitleDisplayMode(.inline)
+                .scrollDismissesKeyboard(.interactively)
+                .onAppear { if topic == .memory { noteStore.refresh() } }
+                .onDisappear { focusedField = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func summary(_ topic: Topic) -> some View {
+        switch topic {
+        case .display:
+            Circle().fill(theme.current.accentColor).frame(width: 16, height: 16)
+                .accessibilityLabel(theme.current.displayName)
+        case .speech: Text(storage.settings.language == "en" ? "English" : "中文")
+        case .tools: Text("\(toolStore.count)/\(toolStore.limit)").monospacedDigit()
+        case .api: Text(storage.settings.apiEnabled ? t("已开启") : t("已关闭"))
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func detail(_ topic: Topic) -> some View {
+        switch topic {
+        case .display: displayCard
+        case .speech: speechCard
+        case .memory:
+            GlassCard {
+                NavigationLink {
+                    PersonaView()
+                } label: {
+                    HStack {
+                        Label(t("世界观 / 记忆 / 指令"), systemImage: "book")
+                        Spacer()
+                        Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
+            longTermMemoryCard
+        case .prompt:
+            systemPromptCard
+            strategyCard
+        case .api: apiModeCard
+        case .generation: generationCard
+        case .ram: memoryCard
+        case .agent: agentCard
+        case .tools: toolsCard
+        case .search: searchCard
+        case .modules:
+            if pluginManager.modules.contains(where: { $0.manifest.settingsUI?.isEmpty == false }) {
+                moduleSettingsCard
+            } else {
+                ContentUnavailableView {
+                    Label(t("暂无可配置模块"), systemImage: "puzzlepiece.extension")
+                } actions: {
+                    NavigationLink(t("浏览模块")) { PluginsView() }
+                }
+            }
+        case .shell: shellCard
+        case .ssh: sshCard
+        case .cloud: cloudStorageCard
+        case .updates: updateCard
+        case .diagnostics: diagnosticsCard
+        case .about: aboutCard
+        case .data: dangerZone
         }
     }
 
@@ -102,8 +231,6 @@ struct SettingsView: View {
     private var apiModeCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "API 模式", systemImage: "cloud")
-                
                 Toggle(isOn: $storage.settings.apiEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("启用外部 API")
@@ -178,8 +305,6 @@ struct SettingsView: View {
     private var generationCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "生成参数", systemImage: "slider.horizontal.3")
-
                 sliderRow("本地温度 (temperature)", value: $storage.settings.temperature, in: 0...1.5)
                 Text(t("仅本地模型生效；API 模式用「API 模式」卡片里的 API 温度。"))
                     .font(.caption2)
@@ -253,7 +378,8 @@ struct SettingsView: View {
     private var displayCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "显示设置", systemImage: "eye")
+                Toggle(t("生成时保持屏幕常亮"), isOn: $storage.settings.keepScreenOn)
+                Divider()
 
                 Toggle(isOn: $storage.settings.showThinking) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -297,13 +423,14 @@ struct SettingsView: View {
                                                     lineWidth: 2
                                                 )
                                             )
-                                            .shadow(color: t.accentColor.opacity(0.4), radius: 4)
+                                            .frame(width: 44, height: 44)
                                         Text(t.displayName)
                                             .font(.caption2)
                                             .foregroundStyle(theme.current == t ? .primary : .secondary)
                                     }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(theme.current == t ? .isSelected : [])
                             }
                         }
                         .padding(.vertical, 4)
@@ -318,9 +445,6 @@ struct SettingsView: View {
     private var memoryCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                // 明确是 RAM（内存），与「工具」卡片里的跨对话「记忆」不是一回事
-                SectionHeader(title: "内存优化（RAM）", systemImage: "memorychip")
-
                 Toggle(isOn: $storage.settings.useMmap) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("内存映射加载 (mmap)")
@@ -475,7 +599,8 @@ struct SettingsView: View {
         }
     }
 
-    private func sliderRow(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {        VStack(alignment: .leading, spacing: 4) {
+    private func sliderRow(_ title: String, value: Binding<Double>, in range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title).font(.subheadline)
                 Spacer()
@@ -484,19 +609,18 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Slider(value: value, in: range)
+                .accessibilityLabel(title)
+                .accessibilityValue(String(format: "%.2f", value.wrappedValue))
         }
     }
 
     private func stepperRow(_ title: String, value: Binding<Int>, in range: ClosedRange<Int>, step: Int) -> some View {
-        HStack {
-            Text(title).font(.subheadline)
-            Spacer()
-            Stepper(value: value, in: range, step: step) {
-                Text("\(value.wrappedValue)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+        Stepper(value: value, in: range, step: step) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.subheadline)
+                Text(value.wrappedValue, format: .number)
+                    .font(.body.monospacedDigit())
             }
-            .fixedSize()
         }
     }
 
@@ -514,10 +638,6 @@ struct SettingsView: View {
     private var agentCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    SectionHeader(title: "Agent 智能体", systemImage: "cpu")
-                }
-
                 Text("控制 Agent 循环的行为。关掉某项会回到该功能上线前的老行为，用于排查问题或省 token。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -702,13 +822,9 @@ struct SettingsView: View {
 
     // MARK: - 语言 / 联网搜索 / 朗读 / 变量
 
-    private var FeaturesCard: some View {
+    private var speechCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                // 去掉「搜索」：搜索相关的开关已归到「搜索服务」卡片，避免两张卡片
-                // 都叫搜索却各放一半设置。
-                SectionHeader(title: "语言 / 朗读", systemImage: "globe")
-
                 // 语言
                 HStack {
                     Text(t("语言")).font(.subheadline)
@@ -730,7 +846,7 @@ struct SettingsView: View {
                     Text(t("本地·高音质")).tag("cosyvoice")
                     Text(t("网络")).tag("network")
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
 
                 if storage.settings.ttsEngine == "network" {
                     // 用哪家服务来合成 —— 这是这次新加的，之前只能"用当前对话的那家"。
@@ -776,7 +892,7 @@ struct SettingsView: View {
                         TextField("alloy", text: $storage.settings.ttsVoiceName)
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.trailing)
-                            .frame(width: 140)
+                            .frame(maxWidth: 180)
                     }
                     HStack {
                         Text(t("语音模型")).font(.subheadline)
@@ -784,7 +900,7 @@ struct SettingsView: View {
                         TextField("tts-1", text: $storage.settings.ttsModel)
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.trailing)
-                            .frame(width: 200)
+                            .frame(maxWidth: 200)
                     }
                     if let err = TTSService.shared.lastTTSError {
                         Text(err)
@@ -813,9 +929,13 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Divider()
+            }
+        }
+    }
 
-                // 提示词策略
+    private var strategyCard: some View {
+        GlassCard {
+            VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         Text("提示词策略").font(.subheadline)
@@ -1288,37 +1408,6 @@ struct SettingsView: View {
     private var cloudStorageCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "云存储 / 屏幕常亮", systemImage: "externaldrive")
-
-                // 屏幕常亮
-                Toggle(isOn: $storage.settings.keepScreenOn) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("生成时保持屏幕常亮")
-                            .font(.subheadline)
-                        Text("防止长回复时锁屏中断（keep screen on）")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .tint(.purple)
-
-                Divider()
-
-                // 人格与记忆入口
-                NavigationLink {
-                    PersonaView()
-                } label: {
-                    HStack {
-                        Label("世界观 / 记忆 / 指令", systemImage: "brain.head.profile")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                Divider()
-
                 // S3 备份
                 VStack(alignment: .leading, spacing: 10) {
                     Text("S3 云备份（AWS / MinIO / COS / OSS）")
@@ -1471,8 +1560,6 @@ struct SettingsView: View {
     private var updateCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: "软件更新", systemImage: "arrow.triangle.2.circlepath")
-
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -1596,8 +1683,6 @@ struct SettingsView: View {
     private var searchCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
-                SectionHeader(title: "搜索服务", systemImage: "magnifyingglass")
-
                 Picker("搜索引擎", selection: $storage.settings.searchEngine) {
                     Text("网页搜索（内置）").tag("web")
                     Text("维基百科（内置）").tag("wikipedia")
@@ -1644,19 +1729,14 @@ struct SettingsView: View {
     private var shellCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 10) {
-                SectionHeader(title: "终端 / Linux 模式", systemImage: "terminal.fill")
-
-                NavigationLink {
-                    ShellView()
+                Button {
+                    showTerminal = true
                 } label: {
-                    HStack {
-                        Label("本地终端（沙盒 Shell）", systemImage: "chevron.left.forwardslash.chevron.right")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
+                    Label(t("打开终端"), systemImage: "terminal")
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
+                .buttonStyle(.bordered)
+                .sheet(isPresented: $showTerminal) { ShellView() }
 
                 Divider()
 
@@ -1693,8 +1773,6 @@ struct SettingsView: View {
     private var sshCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 14) {
-                SectionHeader(title: "SSH 连接", systemImage: "terminal")
-
                 VStack(alignment: .leading, spacing: 4) {
                     Text("主机").font(.subheadline)
                     TextField("例如 192.168.1.10 或 example.com", text: $storage.settings.sshHost)
@@ -1787,7 +1865,6 @@ struct SettingsView: View {
         if !withUI.isEmpty {
             GlassCard {
                 VStack(alignment: .leading, spacing: 12) {
-                    SectionHeader(title: "模块设置", systemImage: "puzzlepiece.extension.fill")
                     ForEach(withUI) { module in
                         VStack(alignment: .leading, spacing: 10) {
                             Label("\(module.manifest.name) · v\(module.manifest.version)", systemImage: "puzzlepiece.extension")
@@ -1808,7 +1885,6 @@ struct SettingsView: View {
     private var diagnosticsCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "开发者诊断", systemImage: "gauge.with.dots.needle.67percent")
                 Text("对比 baseline 与 optimized 的工具命中率、成功率、reasoning/tool token、TTFT 与 P50/P95 延迟。建议在 Release 构建上运行以取得真实数字。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -1873,7 +1949,6 @@ struct SettingsView: View {
     private var aboutCard: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader(title: "关于", systemImage: "info.circle")
                 infoRow("推理引擎", "llama.cpp (GGUF) + mtmd 多模态")
                 infoRow("API 支持", "OpenAI / Gemini / Claude / 任意兼容端点")
                 infoRow("界面", "SwiftUI · Liquid Glass (iOS 26+)")

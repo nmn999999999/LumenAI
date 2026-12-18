@@ -69,6 +69,7 @@ private struct ChipThumbnail: View {
 }
 
 struct ChatView: View {
+    @Binding var selection: AppSection
     @EnvironmentObject private var chatStore: ChatStore
     @EnvironmentObject private var llmService: LLMService
     @EnvironmentObject private var agentService: AgentService
@@ -92,6 +93,8 @@ struct ChatView: View {
     /// 回到前台时要检查有没有被打断的 agent 任务需要续跑
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var inputText = ""
     @State private var isAgentMode = false
@@ -234,12 +237,14 @@ struct ChatView: View {
             // 从顶栏搬下来的动作（模型 / 助手 / 任务 / 搜索）。
             // 放在 PlanPanel 与输入栏之间：它们都属于"操作区"，与手指所在的位置一致；
             // 而消息列表那一侧保持干净，不被任何常驻控件挤占。
-            composerActionsBar
-                .padding(.bottom, 6)
-            inputBar
+            VStack(spacing: 0) {
+                composerActionsBar
+                inputBar
+            }
+            .frame(maxWidth: 760)
         }
         .background(theme.current.pageBackground(for: colorScheme))
-        .navigationTitle(chatStore.currentOrNew.title)
+        .navigationTitle(chatStore.currentOrNew.messages.isEmpty ? "LumenAI" : chatStore.currentOrNew.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
     }
@@ -367,8 +372,8 @@ struct ChatView: View {
         let msgs = chatStore.currentOrNew.messages
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 12) {
-                    if !canChat && msgs.isEmpty {
+                LazyVStack(spacing: 20) {
+                    if msgs.isEmpty && !showSearch {
                         emptyState
                     }
                     ForEach(msgs) { message in
@@ -391,7 +396,8 @@ struct ChatView: View {
                         .id(message.id.uuidString)
                     }
                 }
-                .padding(.horizontal, 14)
+                .frame(maxWidth: 720)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
             // 性能：只在消息数变化（新消息发送/到达完成时）滚到底。流式 token 期间
@@ -401,7 +407,8 @@ struct ChatView: View {
                     proxy.scrollTo(id, anchor: .bottom)
                 }
             }
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(msgs.isEmpty ? .top : .bottom)
+            .defaultScrollAnchor(msgs.isEmpty ? .center : .bottom, for: .alignment)
             .glassScrollEdges()
             // 滚离底部时浮现「回到最新」按钮；距底超过一屏的 1/6 才出现，
             // 否则刚发完消息就会闪一下。
@@ -417,12 +424,12 @@ struct ChatView: View {
             // simultaneousGesture 不阻挡气泡内按钮点击；
             // VoiceOver 开启时跳过，避免与逐条浏览手势冲突（REVIEW m5）
             .simultaneousGesture(TapGesture().onEnded {
-                guard !voiceOverEnabled else { return }
+                guard !voiceOverEnabled, !msgs.isEmpty else { return }
                 inputFocused = false
             })
             // 回到最新消息：滚远了才出现，玻璃胶囊不遮字。
             .overlay(alignment: .bottomTrailing) {
-                if showScrollToBottom {
+                if showScrollToBottom && !msgs.isEmpty {
                     Button {
                         withAnimation(.snappy) { scrollToBottom(proxy) }
                     } label: {
@@ -447,22 +454,92 @@ struct ChatView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 48))
-                .foregroundStyle(.tint)
-            Text(canChat ? t("开始对话吧") : t("还没有加载模型"))
-                .font(.title3.weight(.semibold))
-            Text(canChat
-                 ? (providerStore.hasCloudSelection
-                    ? "当前云端: \(providerStore.selectionText)"
-                    : (llmService.loadedModelName.map { "本地模型: \($0)" } ?? t("在下方输入消息，或开启 Agent 模式使用工具")))
-                 : t("前往「模型」页下载或导入 GGUF 模型"))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                Image(systemName: canChat ? modelMenuIcon : "cpu")
+                    .font(.largeTitle.weight(.light))
+                    .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
+                Text(canChat ? t("今天想聊什么？") : t("选择模型开始对话"))
+                    .font(.system(.title, design: .rounded, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                if canChat {
+                    Text(modelSource)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !canChat {
+                VStack(spacing: 0) {
+                    workspaceLink("本地模型", icon: "internaldrive", destination: .models)
+                    Divider().padding(.leading, 44)
+                    workspaceLink("云端模型", icon: "cloud", destination: .services)
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
+            } else if inputText.isEmpty && !asrService.isListening {
+                VStack(spacing: 0) {
+                    promptSuggestion("用一个例子解释这个概念", symbol: "lightbulb")
+                    Divider().padding(.leading, 52)
+                    promptSuggestion("把这段文字整理成要点", symbol: "text.alignleft")
+                    Divider().padding(.leading, 52)
+                    promptSuggestion("把这个目标拆成一周计划", symbol: "calendar")
+                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
+            }
         }
-        .padding(.top, 120)
+        .frame(maxWidth: 460, alignment: .leading)
+        .padding(.vertical, 16)
+    }
+
+    private var modelSource: String {
+        let engine = resolveEngine()
+        if let provider = engine.provider, !engine.model.isEmpty {
+            return "\(t("云端模型")) · \(provider.name) · \(engine.model)"
+        }
+        if case .apiMode(let name) = llmService.state { return "API · \(name)" }
+        return "\(t("本地模型")) · \(modelMenuTitle)"
+    }
+
+    private func workspaceLink(_ title: String, icon: String, destination: AppSection) -> some View {
+        Button {
+            inputFocused = false
+            selection = destination
+        } label: {
+            HStack {
+                Label(t(title), systemImage: icon)
+                Spacer()
+                Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 54)
+            .contentShape(Rectangle())
+        }
+    }
+
+    private func promptSuggestion(_ title: String, symbol: String) -> some View {
+        Button {
+            guard inputText.isEmpty else { return }
+            inputText = t(title) + (L10n.current == "en" ? ": " : "：")
+            inputFocused = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.tint)
+                    .frame(width: 28, height: 28)
+                Text(t(title))
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.left")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 搜索栏
@@ -585,7 +662,7 @@ struct ChatView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .glassEffect(.regular, in: .capsule)
+                            .background(.quaternary.opacity(0.5), in: .capsule)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -634,9 +711,7 @@ struct ChatView: View {
                 // 工具岛（v0.3.31）：4 个 .glass 按钮在 iOS 26.1 真机上间距 10 会粘成一片
                 // （玻璃合并，spacing 语义不可靠 —— v0.3.10/20/21 多次证实）。
                 // 改回 v0.3.12/22 真机验证过的 Material 方案：单一材质胶囊承载图标按钮，
-                // 材质与玻璃不同层、天然独立不粘连；按钮 44pt 与主输入行对齐，间距 18 不再紧贴。
-                // 每个图标固定纯色（蓝/橙/绿/红）；激活时实心色圈 + 白色图标 → 切换状态颜色反馈清晰。
-                HStack(spacing: 18) {
+                HStack(spacing: 8) {
                     // 文件选择按钮（放在图片前面，更符合"先选文件再选图"的认知顺序）
                     DocumentPickerButton(selectedFiles: $selectedFiles) { urls in
                         Task { await importFiles(urls) }
@@ -696,7 +771,7 @@ struct ChatView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 8)
                 .background(.regularMaterial, in: .rect(cornerRadius: 22))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -718,7 +793,7 @@ struct ChatView: View {
                 HStack(alignment: .bottom, spacing: 10) {
                     // iOS 26 苹果相机风格：主行只有 [+] / [输入] / [发送] 三个元素
                     Button {
-                        withAnimation(.snappy) { showTools.toggle() }
+                        withAnimation(reduceMotion ? nil : .snappy) { showTools.toggle() }
                     } label: {
                         Image(systemName: showTools ? "xmark" : "plus")
                             .symbolEffect(.bounce, value: showTools)
@@ -917,6 +992,17 @@ struct ChatView: View {
     /// 所以这里沿用工具栏岛已经验证过的方案：一个 Material 胶囊承载一排**普通**按钮 ——
     /// 材质与玻璃按钮不同层，天然独立，不会粘。
     private var composerActionsBar: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                ScrollView(.horizontal) { composerControls }
+            } else {
+                composerControls
+            }
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private var composerControls: some View {
         HStack(spacing: 0) {
             // 模型：这一条最关键 —— 它原来是顶栏里最宽的元素（图标 + 文字标签）。
             Menu {
@@ -924,7 +1010,7 @@ struct ChatView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: modelMenuIcon)
-                        .font(.caption2)
+                        .font(.footnote)
                     Text(modelMenuTitle)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
@@ -935,7 +1021,7 @@ struct ChatView: View {
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
-                .frame(height: 30)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -965,7 +1051,7 @@ struct ChatView: View {
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
-                .frame(height: 30)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -981,23 +1067,20 @@ struct ChatView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "checklist")
-                        .font(.caption2)
+                        .font(.body)
                     if todoStore.isActive {
                         Text(todoStore.progressText)
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
-                    } else {
-                        Text("任务")
-                            .font(.caption.weight(.medium))
                     }
                 }
                 .foregroundStyle(todoStore.isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 10)
-                .frame(height: 30)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("任务清单")
+            .accessibilityLabel(t("任务清单"))
 
             divider
 
@@ -1006,9 +1089,9 @@ struct ChatView: View {
                 showSearch.toggle()
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .font(.caption)
+                    .font(.body)
                     .foregroundStyle(showSearch ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                    .frame(width: 40, height: 30)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1018,7 +1101,6 @@ struct ChatView: View {
         .background(.regularMaterial, in: .capsule)
         // 整条合成一个无障碍组：四个动作会各自被单独朗读，容器本身不该再被当成一个元素。
         .accessibilityElement(children: .contain)
-        .padding(.horizontal, 14)
     }
 
     /// 分隔线。用 1pt 的 Divider 而不是 Spacer：四个动作紧挨着时，
@@ -1072,6 +1154,10 @@ struct ChatView: View {
                 }
             }
         }
+        Section {
+            Button(t("本地模型"), systemImage: "internaldrive") { selection = .models }
+            Button(t("服务"), systemImage: "server.rack") { selection = .services }
+        }
     }
 
     private var modelMenuTitle: String {
@@ -1082,7 +1168,8 @@ struct ChatView: View {
     }
 
     private var modelMenuIcon: String {
-        providerStore.hasCloudSelection ? "cloud" : "cpu"
+        if case .apiMode = llmService.state { return "cloud" }
+        return providerStore.hasCloudSelection ? "cloud" : "cpu"
     }
 
     // MARK: - 动作

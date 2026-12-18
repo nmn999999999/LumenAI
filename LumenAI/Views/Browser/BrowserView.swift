@@ -9,44 +9,62 @@ struct BrowserView: View {
     @State private var address: String = ""
 
     var body: some View {
-        NavigationStack {
+        Group {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                     TextField(t("输入网址"), text: $address)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .submitLabel(.go)
                         .font(.callout)
-                        .padding(.horizontal, 10).padding(.vertical, 7)
-                        .background(.thinMaterial, in: Capsule())
+                        .padding(.horizontal, 10).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
                         .onSubmit { go() }
-                    Button { go() } label: { Image(systemName: "arrow.right.circle.fill") }
-                        .font(.title2)
+                    Button { go() } label: {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
+                    .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel(t("前往"))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-
-                Divider()
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.bar)
 
                 ZStack(alignment: .top) {
                     WebViewContainer(webView: browser.webView)
                     if browser.isLoading {
-                        ProgressView().padding(6)
+                        ProgressView().padding(.horizontal, 12).padding(.vertical, 8)
                             .background(.thinMaterial, in: Capsule())
                             .padding(.top, 6)
                     }
                 }
 
-                Divider()
-
-                HStack(spacing: 26) {
-                    Button { _ = browser.back() } label: { Image(systemName: "chevron.left") }
-                    Button { _ = browser.forward() } label: { Image(systemName: "chevron.right") }
-                    Button { _ = browser.reload() } label: { Image(systemName: "arrow.clockwise") }
+                HStack(spacing: 8) {
+                    browserControl("chevron.left", label: "后退") { _ = browser.back() }
+                    browserControl("chevron.right", label: "前进") { _ = browser.forward() }
+                    browserControl("arrow.clockwise", label: "重新载入") { _ = browser.reload() }
                     Spacer()
-                    Text(browser.pageTitle.isEmpty ? browser.currentURL : browser.pageTitle)
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(browser.pageTitle.isEmpty ? t("网页浏览") : browser.pageTitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(URL(string: browser.currentURL)?.host ?? browser.currentURL)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.bar)
             }
             .navigationTitle(t("浏览器"))
             .navigationBarTitleDisplayMode(.inline)
@@ -59,6 +77,16 @@ struct BrowserView: View {
         let s = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return }
         Task { _ = await browser.open(s) }
+    }
+
+    private func browserControl(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t(label))
     }
 }
 

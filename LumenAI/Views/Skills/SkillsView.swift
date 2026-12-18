@@ -11,10 +11,9 @@ struct SkillsView: View {
     @State private var searchText = ""
     @State private var selectedCategory: SkillCategory? = nil
     @State private var showingCreateSheet = false
-    @State private var showingMarket = false
 
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 // 搜索和筛选行
                 filterToolbar
@@ -22,19 +21,17 @@ struct SkillsView: View {
                 // 已安装技能
                 installedSection
 
-                // 市场推荐
-                if !showingMarket {
-                    remoteSection
-                }
+                remoteSection
             }
-            .scrollContentBackground(.hidden)
+            .listStyle(.insetGrouped)
+            .refreshable { await skillStore.checkForUpdates() }
             .glassScrollEdges()
             .navigationTitle("技能")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showingMarket = true
+                    NavigationLink {
+                        SkillsMarketView()
                     } label: {
                         Label("市场", systemImage: "square.grid.2x2")
                     }
@@ -110,51 +107,14 @@ struct SkillsView: View {
     // MARK: - 筛选工具栏
 
     private var filterToolbar: some View {
-        let skills = filteredSkills()
-        let categoryCount = SkillCategory.allCases.count
-        return Group {
-            if skills.isEmpty {
-                Text("无匹配技能")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 8)
-            }
-
-            // 分类筛选
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button {
-                        selectedCategory = nil
-                    } label: {
-                        Text("全部")
-                            .font(.caption)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(selectedCategory == nil ? Color.accentColor : Color.secondary.opacity(0.2), in: Capsule())
-                            .foregroundStyle(selectedCategory == nil ? .white : .primary)
-                    }
-
-                    ForEach(SkillCategory.allCases) { category in
-                        Button {
-                            selectedCategory = selectedCategory == category ? nil : category
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: category.systemImage)
-                                    .font(.caption2)
-                                Text(category.displayName)
-                                    .font(.caption)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background((selectedCategory == category ? Color.accentColor : Color.secondary.opacity(0.2)), in: Capsule())
-                            .foregroundStyle(selectedCategory == category ? .white : .primary)
-                        }
-                    }
-                }
-                .padding(.horizontal)
+        Picker(t("分类"), selection: $selectedCategory) {
+            Text(t("全部")).tag(nil as SkillCategory?)
+            ForEach(SkillCategory.allCases) { category in
+                Label(category.displayName, systemImage: category.systemImage)
+                    .tag(Optional(category))
             }
         }
+        .pickerStyle(.menu)
     }
 
     // MARK: - 已安装技能
@@ -174,7 +134,6 @@ struct SkillsView: View {
 
     private func filteredInstalledSkills() -> [SkillStore.InstalledSkill] {
         skillStore.skills
-            .filter { $0.manifest.isEnabled }
             .filter { skill in
                 let matchesSearch = searchText.isEmpty || 
                     skill.manifest.name.localizedCaseInsensitiveContains(searchText) ||
@@ -185,8 +144,14 @@ struct SkillsView: View {
             }
     }
 
-    private func filteredSkills() -> [SkillStore.InstalledSkill] {
-        filteredInstalledSkills()
+    private var matchingUpdates: [SkillUpdate] {
+        skillStore.updateStates().filter { update in
+            let entry = update.entry
+            let matches = searchText.isEmpty || entry.name.localizedCaseInsensitiveContains(searchText)
+                || entry.description.localizedCaseInsensitiveContains(searchText)
+                || entry.tags.contains { $0.localizedCaseInsensitiveContains(searchText) }
+            return matches && (selectedCategory == nil || entry.category == selectedCategory)
+        }
     }
 
     // MARK: - 远程技能
@@ -194,11 +159,13 @@ struct SkillsView: View {
     private var remoteSection: some View {
         Section {
             if skillStore.remoteIndex.isEmpty {
-                Text("点击右上角刷新获取可用技能。")
+                Text("下拉刷新获取可用技能。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if matchingUpdates.isEmpty {
+                Text("无匹配技能").foregroundStyle(.secondary)
             }
-            ForEach(skillStore.updateStates()) { update in
+            ForEach(matchingUpdates) { update in
                 SkillMarketRow(update: update, installingID: installingID) {
                     installOrUpdate(update)
                 }
@@ -262,6 +229,9 @@ struct FilteredSkillsView: View {
                                 Text(skill.manifest.name)
                                     .font(.subheadline.weight(.semibold))
                                 Spacer()
+                                if !skill.isEnabled {
+                                    Text(t("已停用")).font(.caption).foregroundStyle(.secondary)
+                                }
                                 if skill.isBuiltIn {
                                     Text("内置")
                                         .font(.caption2)
@@ -287,9 +257,6 @@ struct FilteredSkillsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
                         }
                     }

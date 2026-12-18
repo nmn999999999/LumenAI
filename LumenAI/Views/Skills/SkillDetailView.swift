@@ -2,7 +2,14 @@ import SwiftUI
 
 /// 技能详情视图
 struct SkillDetailView: View {
-    let skill: SkillStore.InstalledSkill
+    private let initialSkill: SkillStore.InstalledSkill
+    private var skill: SkillStore.InstalledSkill {
+        skillStore.skills.first { $0.id == initialSkill.id } ?? initialSkill
+    }
+
+    init(skill: SkillStore.InstalledSkill) {
+        initialSkill = skill
+    }
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var skillStore = SkillStore.shared
     @State private var showingEditSheet = false
@@ -12,45 +19,31 @@ struct SkillDetailView: View {
     @State private var toast: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 头部信息
-            headerSection
-
-            ScrollView {
-                VStack(spacing: 20) {
-                    // 基本信息
-                    basicInfoSection
-
-                    // 参数配置
-                    parameterSection
-
-                    // 提示词预览
-                    promptPreviewSection
-
-                    // 使用统计
-                    statsSection
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 16) {
+                        basicInfoSection
+                        Divider()
+                        Toggle(t("启用"), isOn: Binding(
+                            get: { skill.isEnabled },
+                            set: { skillStore.setEnabled(skill, enabled: $0) }
+                        ))
+                    }
                 }
-                .padding()
+                parameterSection
+                promptPreviewSection
+                statsSection
             }
+            .frame(maxWidth: 680)
+            .padding(16)
         }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle(skill.manifest.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text(skill.manifest.name)
-                    .font(.headline)
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    skillStore.setEnabled(skill, enabled: !skill.manifest.isEnabled)
-                } label: {
-                    Image(systemName: skill.manifest.isEnabled ? "toggle.on.fill" : "toggle.off")
-                        .foregroundStyle(skill.manifest.isEnabled ? .green : .gray)
-                }
-                Button {
-                    showingEditSheet = true
-                } label: {
-                    Image(systemName: "pencil")
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(t("编辑"), systemImage: "pencil") { showingEditSheet = true }
             }
         }
         .sheet(isPresented: $showingEditSheet) {
@@ -68,48 +61,14 @@ struct SkillDetailView: View {
         .toast($toast)
     }
 
-    // MARK: - 头部区域
-
-    private var headerSection: some View {
-        VStack(spacing: 12) {
-            Circle()
-                .fill(Color.accentColor.opacity(0.2))
-                .frame(width: 80, height: 80)
-                .overlay(
-                    Image(systemName: skill.manifest.icon ?? skill.manifest.category.systemImage)
-                        .font(.system(size: 36))
-                        .foregroundStyle(Color.accentColor)
-                )
-
-            Text(skill.manifest.author ?? "未知作者")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if skill.isBuiltIn {
-                Label("内置技能", systemImage: "star.fill")
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.15), in: Capsule())
-                    .foregroundStyle(.blue)
-            }
-        }
-        .padding(.vertical, 20)
-        .background(
-            LinearGradient(
-                gradient: Gradient(colors: [Color.accentColor.opacity(0.1), Color.clear]),
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-    }
-
     // MARK: - 基本信息
 
     private var basicInfoSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(skill.manifest.name, systemImage: "tag.fill")
-                .font(.title2.weight(.bold))
+            Label(skill.manifest.name, systemImage: skill.manifest.icon ?? skill.manifest.category.systemImage)
+                .font(.title2.weight(.semibold))
+            Text(skill.manifest.author ?? "未知作者").font(.subheadline).foregroundStyle(.secondary)
+            if skill.isBuiltIn { Label("内置技能", systemImage: "star.fill").font(.footnote) }
 
             Text(skill.manifest.description)
                 .font(.body)

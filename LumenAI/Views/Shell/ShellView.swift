@@ -17,6 +17,9 @@ import SwiftUI
 ///   导入 rootfs → 启动内核 → 进去敲命令。它和这里的沙盒 shell **完全是两条路**，别混。
 ///   顶部状态如实显示引擎/会话状态，不假装能跑 Linux（rootfs 没导入时会明说）。
 struct ShellView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingLinux = false
+    @State private var linuxDraft = ""
 
     private struct InfoLine: Identifiable {
         let id = UUID()
@@ -42,17 +45,33 @@ struct ShellView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                statusStrip
-                LinuxSessionPanel()
-                Divider().opacity(0.35)
-                terminal
-                Divider().opacity(0.35)
-                quickBar
-                inputBar
+                Picker(t("终端"), selection: $showingLinux) {
+                    Text(t("沙盒 Shell")).tag(false)
+                    Text("Linux · iSH").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                if showingLinux {
+                    LinuxSessionPanel(input: $linuxDraft)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                } else {
+                    statusStrip
+                    Divider()
+                    terminal
+                    Divider()
+                    quickBar
+                    inputBar
+                }
             }
             .navigationTitle(t("终端"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("关闭")) { dismiss() }
+                }
+                if !showingLinux { toolbarContent }
+            }
             .toast($toast)
             .onAppear {
                 if infoLines.isEmpty { bootstrap() }
@@ -65,10 +84,6 @@ struct ShellView: View {
 
     private var statusStrip: some View {
         VStack(alignment: .leading, spacing: 6) {
-            statusRow(systemImage: "terminal.fill", text: LinuxMode.statusLine,
-                      tint: LinuxMode.isLinked ? .green : .orange)
-            statusRow(systemImage: "cpu.fill", text: MetalCapability.statusLine,
-                      tint: MetalCapability.isAvailable ? .teal : .orange)
             statusRow(systemImage: "folder.fill",
                       text: cwd.replacingOccurrences(of: NSHomeDirectory(), with: "~"),
                       tint: .secondary)
@@ -81,11 +96,11 @@ struct ShellView: View {
     private func statusRow(systemImage: String, text: String, tint: Color) -> some View {
         HStack(spacing: 8) {
             Image(systemName: systemImage)
-                .font(.caption2)
+                .font(.footnote)
                 .foregroundStyle(tint)
                 .frame(width: 14)
             Text(text)
-                .font(.caption2)
+                .font(.system(.footnote, design: .monospaced))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -209,6 +224,8 @@ struct ShellView: View {
                 Button(action: submit) {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.title2)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel(t("运行命令"))
                         // 三元里两侧必须是同一类型：`.secondary` 会先被推成 HierarchicalShapeStyle，
                         // 与 `.green`（Color）对不上。显式写 Color 才能通过类型检查。
                         .foregroundStyle(input.trimmingCharacters(in: .whitespaces).isEmpty ? Color.secondary : Color.green)
@@ -229,14 +246,14 @@ struct ShellView: View {
             Button {
                 if let cmd = recallPrevious() { input = cmd; inputFocused = true }
             } label: {
-                Image(systemName: "arrow.up")
+                Image(systemName: "arrow.up").accessibilityLabel(t("上一条命令"))
             }
             .disabled(typedHistory.isEmpty)
 
             Button {
                 if let cmd = recallNext() { input = cmd; inputFocused = true }
             } label: {
-                Image(systemName: "arrow.down")
+                Image(systemName: "arrow.down").accessibilityLabel(t("下一条命令"))
             }
             .disabled(typedHistory.isEmpty)
 
@@ -248,7 +265,7 @@ struct ShellView: View {
                 Button(t("复制全部输出"), systemImage: "doc.on.doc") { copyAll() }
                 Button(t("重置会话"), systemImage: "arrow.counterclockwise", role: .destructive) { resetSession() }
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "ellipsis.circle").accessibilityLabel(t("更多"))
             }
         }
     }
@@ -258,7 +275,7 @@ struct ShellView: View {
     private func bootstrap() {
         infoLines.append(.init(text: "LumenAI 终端 · 沙盒 shell（非 POSIX，命令内置，路径限定在 shellbox 内）"))
         infoLines.append(.init(text: "\(LinuxMode.statusLine)｜\(MetalCapability.statusLine)"))
-        infoLines.append(.init(text: "上面那块是真 Linux（iSH 内核 + rootfs）。这一块是沙盒 shell。"))
+        infoLines.append(.init(text: "需要 /bin/sh 时，切换到 Linux · iSH。"))
         infoLines.append(.init(text: "输入 help 查看可用命令。这里与 agent 的 shell 工具共用同一个沙盒会话，"))
         infoLines.append(.init(text: "两边跑过的命令都会按顺序出现在下面（agent 的记录带 agent 标记）。"))
     }

@@ -45,18 +45,17 @@ struct MessageBubble: View {
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
             if message.role == .user {
-                Spacer(minLength: 40)
+                Spacer(minLength: 28)
             }
             content
             if message.role == .assistant || message.role == .tool {
-                Spacer(minLength: 40)
+                Spacer(minLength: 0)
             }
         }
         .contextMenu { contextMenuItems }
     }
 
-    /// 气泡最大宽度（user/assistant 统一，保证左右视觉对齐）
-    private static let bubbleMaxWidth: CGFloat = 340
+    private static let bubbleMaxWidth: CGFloat = 680
 
     @ViewBuilder
     private var content: some View {
@@ -80,7 +79,7 @@ struct MessageBubble: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(.white.opacity(0.18), in: .capsule)
+                            .background(.quaternary, in: .capsule)
                         }
                     }
                     .padding(.horizontal, 14)
@@ -88,18 +87,18 @@ struct MessageBubble: View {
                 }
                 if !message.content.isEmpty {
                     Text(message.content)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                 }
                 Text(Self.timeText(message.timestamp))
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .padding(.trailing, 6)
-                    .padding(.bottom, 6)
+                    .foregroundStyle(.secondary)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 10)
             }
-            .frame(maxWidth: Self.bubbleMaxWidth, alignment: .trailing)
-            .background(Color.accentColor, in: .rect(cornerRadius: 20))
+            .background(.tint.opacity(0.12), in: .rect(cornerRadius: 20))
+            .frame(maxWidth: 520, alignment: .trailing)
 
         case .assistant:
             // 布局修正：先把 frame(maxWidth:) 放在最外层，再加 padding 缩进；所有子组件
@@ -124,16 +123,14 @@ struct MessageBubble: View {
                         }
                         Text(Self.timeText(message.timestamp))
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(.leading, 4)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
             .frame(maxWidth: Self.bubbleMaxWidth, alignment: .leading)
-            // 整个 assistant 列容器有了统一背景（轻微材质），思考展开时也不会突兀分离
-            .background(.regularMaterial, in: .rect(cornerRadius: 18))
 
         case .tool:
             VStack(alignment: .leading, spacing: 4) {
@@ -164,7 +161,8 @@ struct MessageBubble: View {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 96, height: 96)
+                        .frame(maxWidth: 96, maxHeight: 96)
+                        .aspectRatio(1, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 14))
                 }
                 #endif
@@ -457,7 +455,7 @@ struct ToolCallChip: View {
             }
         }
         .padding(10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(
@@ -526,7 +524,7 @@ struct ThinkSection: View {
             }
         }
         .padding(10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
         .overlay(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(.quaternary, lineWidth: 1)

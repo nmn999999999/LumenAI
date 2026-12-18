@@ -49,7 +49,7 @@ struct PlanPanel: View {
             .padding(10)
             // 与 ToolCallChip / ThinkSection 同款材质与圆角：面板属于"气泡内的次级卡片"
             // 这一类视觉，沿用同一套参数，不另立一套。
-            .glassEffect(.regular, in: .rect(cornerRadius: 14))
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
             .overlay(
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(.quaternary, lineWidth: 1)

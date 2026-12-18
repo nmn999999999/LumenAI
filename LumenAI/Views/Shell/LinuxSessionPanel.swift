@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 struct LinuxSessionPanel: View {
 
     @ObservedObject private var linux = LinuxBoot.shared
-    @State private var input = ""
+    @Binding var input: String
     @State private var showImporter = false
     @State private var errorText: String?
 
@@ -20,13 +20,22 @@ struct LinuxSessionPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
-            diagnostics
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    header
+                    if let errorText { Text(errorText).foregroundStyle(.red) }
+                    if LinuxMode.isBootedOrStopped {
+                        DisclosureGroup(t("运行诊断")) { diagnostics }
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: linux.sessionPid > 0 ? 166 : .infinity)
             content
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color.teal.opacity(0.08), in: .rect(cornerRadius: 10))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
         .padding(.horizontal, 10)
         .onAppear {
             linux.refresh()
@@ -58,12 +67,12 @@ struct LinuxSessionPanel: View {
                 Image(systemName: "shippingbox.fill")
                     .font(.caption2)
                     .foregroundStyle(tint)
-                Text("真 Linux（iSH 内核）")
-                    .font(.caption2.weight(.semibold))
+                Text("Linux")
+                    .font(.headline)
                 Spacer()
                 if case .running = linux.phase {
                     Text("pid \(linux.sessionPid)")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -166,20 +175,21 @@ struct LinuxSessionPanel: View {
         if LinuxMode.isBootedOrStopped {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text("诊断").font(.system(size: 10, weight: .semibold))
+                    Text("诊断").font(.footnote.weight(.semibold))
                     Spacer()
                     if linux.readingDiagnostics {
                         ProgressView().controlSize(.small)
                     } else {
                         Text(linux.mem.takenAt == .distantPast ? "未取数"
                              : linux.mem.takenAt.formatted(date: .omitted, time: .standard))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
                     Button {
                         Task { await linux.refreshDiagnostics() }
                     } label: {
-                        Image(systemName: "arrow.clockwise").font(.system(size: 10))
+                        Image(systemName: "arrow.clockwise").frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel(t("刷新"))
                     }
                     .buttonStyle(.plain)
                     .disabled(linux.readingDiagnostics)
@@ -203,16 +213,14 @@ struct LinuxSessionPanel: View {
     private func diagnosticLine(_ title: String, _ value: String, ok: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                .font(.system(size: 9))
+                .font(.caption)
                 .foregroundStyle(ok ? .green : .orange)
             Text(title)
-                .font(.system(size: 10))
-                .frame(width: 58, alignment: .leading)
+                .font(.caption)
             Text(value)
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(.caption, design: .monospaced))
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .textSelection(.enabled)
             Spacer(minLength: 0)
         }
     }
@@ -230,29 +238,33 @@ struct LinuxSessionPanel: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         Text(linux.sessionText.isEmpty ? "（等 tty 输出…）" : linux.sessionText)
-                            .font(.system(.caption2, design: .monospaced))
+                            .font(.system(.footnote, design: .monospaced))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Color.clear.frame(height: 1).id(bottomAnchor)
                     }
-                    .frame(height: 170)
+                    .frame(maxHeight: .infinity)
+                    .defaultScrollAnchor(.bottom)
                     .onChange(of: linux.sessionText.count) {
                         proxy.scrollTo(bottomAnchor, anchor: .bottom)
                     }
                 }
                 .padding(6)
-                .background(Color.black.opacity(0.22), in: .rect(cornerRadius: 8))
+                .background(Color(uiColor: .systemGroupedBackground), in: .rect(cornerRadius: 12))
 
                 HStack(spacing: 8) {
                     Text("#").font(.system(.caption, design: .monospaced)).foregroundStyle(.green)
                     TextField("Linux 命令（进 /bin/sh）", text: $input)
-                        .font(.system(.caption, design: .monospaced))
+                        .font(.system(.body, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.send)
                         .onSubmit(sendLine)
                     Button(action: sendLine) {
                         Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel(t("运行命令"))
                     }
                     .disabled(input.isEmpty)
                 }

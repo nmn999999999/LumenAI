@@ -311,6 +311,7 @@ jobs:
             -project LumenAI.xcodeproj \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            LUMEN_ISH_PREBUILT=YES \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -328,6 +329,8 @@ jobs:
         run: |
           set -euo pipefail
           BIN="build/Build/Products/Release-iphoneos/LumenAI.app/LumenAI"
+          nm -j "$BIN" > "$RUNNER_TEMP/symbols.txt"
+          nm -n "$BIN" > "$RUNNER_TEMP/ordered-symbols.txt"
           # 后四个来自我们自己的内核侧补丁（lumen_kernel_addon.c，随 liblumen-linux.a 合成进来）：
           # 它们是「开发者面板取数（内存/网卡）」和「关闭 Linux」「注入 /etc/resolv.conf」的唯一实现，
           # 合成库的成员一改就可能整块掉出去 —— 而那样 App 只是链接失败或静默行为错，看不出来。
@@ -335,7 +338,7 @@ jobs:
                    _fakefs_import _asbestos_new _lumen_linux_kernel_entry _ConsoleLog \
                    _lumen_meminfo _lumen_net_info _lumen_write_guest_file \
                    _lumen_kill_user_processes; do
-            if ! nm -j "$BIN" | grep -qx "$s"; then
+            if ! grep -Fxq "$s" "$RUNNER_TEMP/symbols.txt"; then
               echo "::error::$s 不在最终二进制里 —— Linux 内核退回惰性链接（死链接）"
               exit 1
             fi
@@ -343,14 +346,14 @@ jobs:
           done
 
           # 两套内核不能共存：NotLinux 的 become_first_process 不该再出现。
-          if nm -j "$BIN" | grep -qx _become_first_process; then
+          if grep -Fxq _become_first_process "$RUNNER_TEMP/symbols.txt"; then
             echo "::error::NotLinux 与 Linux 模式两套内核同时在包里 —— 链接没切干净"
             exit 1
           fi
           echo "✅ NotLinux 引擎已移除"
 
-          devpts=$(nm -n "$BIN" | awk '/_init_devpts_fs6$/ {print $1; exit}')
-          pty=$(nm -n "$BIN" | awk '/_ios_pty_init6$/ {print $1; exit}')
+          devpts=$(awk '/_init_devpts_fs6$/ {print $1; exit}' "$RUNNER_TEMP/ordered-symbols.txt")
+          pty=$(awk '/_ios_pty_init6$/ {print $1; exit}' "$RUNNER_TEMP/ordered-symbols.txt")
           [ -n "$devpts" ] && [ -n "$pty" ] || { echo "::error::找不到 devpts/ios_pty 的 initcall 符号"; exit 1; }
           if [ "$((16#$devpts))" -ge "$((16#$pty))" ]; then
             echo "::error::initcall 顺序反了（devpts=$devpts >= ios_pty=$pty）—— 内核会 panic 在挂 devpts 上"
@@ -358,7 +361,7 @@ jobs:
           fi
           echo "✅ initcall 顺序：devpts($devpts) 先于 ios_pty($pty)"
 
-          align=$(otool -l "$BIN" | awk '/sectname __percpu_first/ {f=1} f && /align/ {print $2; exit}')
+          align=$(otool -l "$BIN" | awk '/sectname __percpu_first/ {f=1} f && /align/ {print $2; f=0}')
           if [ "$align" != "2^12" ]; then
             echo "::error::__percpu_first 没页对齐（align=$align）—— 内核第一条断言就会 panic"
             exit 1

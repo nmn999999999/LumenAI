@@ -20,21 +20,35 @@ struct ModelListView: View {
     @State private var showCustomURL = false
     @State private var customName = ""
     @State private var customURLText = ""
+    @State private var filter: Capability = .all
+
+    private enum Capability: String, CaseIterable {
+        case all = "全部", vision = "多模态", tools = "工具调用"
+
+        func includes(_ model: AIModelInfo) -> Bool {
+            switch self {
+            case .all: true
+            case .vision: model.supportsMultimodal
+            case .tools: model.supportsToolCalling
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 24) {
                     loadedSection
                     downloadedSection
                     catalogSection
                 }
-                .padding(14)
+                .frame(maxWidth: 840)
+                .padding(16)
             }
             .background(theme.current.pageBackground(for: colorScheme))
             // iOS 26 液态玻璃：滚动到边缘时显示玻璃高光（上下统一走 glassScrollEdges）
             .glassScrollEdges()
-            .navigationTitle("模型")
+            .navigationTitle(t("模型"))
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -92,6 +106,12 @@ struct ModelListView: View {
                 Text(modelManager.lastError ?? "")
             }
         }
+    }
+
+    private var storageSummary: String {
+        let models = modelManager.downloadedModels
+        let bytes = models.reduce(Int64.zero) { $0 + $1.sizeBytes }
+        return "\(models.count) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
     }
 
     /// 解析用户输入的下载地址；不合法时返回 nil（「下载」按钮会被禁用）。
@@ -169,7 +189,7 @@ struct ModelListView: View {
     private func statusRow(_ text: String, icon: String, color: Color) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon).foregroundStyle(color)
-            Text(text).lineLimit(2)
+            Text(text).font(.title3.weight(.medium)).textSelection(.enabled)
         }
     }
 
@@ -178,12 +198,18 @@ struct ModelListView: View {
     @ViewBuilder
     private var downloadedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "本地模型", systemImage: "internaldrive")
+            HStack {
+                SectionHeader(title: "本地模型", systemImage: "internaldrive")
+                Spacer()
+                Text(storageSummary).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
             if modelManager.downloadedModels.isEmpty {
                 GlassCard(cornerRadius: 18) {
-                    Text("暂无本地模型。可从下方目录下载，或通过右上角按钮从「文件」导入自行下载的 .gguf 文件。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Button { showImporter = true } label: {
+                        Label(t("导入 GGUF 模型"), systemImage: "square.and.arrow.down")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
                 }
             } else {
                 ForEach(modelManager.downloadedModels) { stored in
@@ -196,10 +222,27 @@ struct ModelListView: View {
     // MARK: - 推荐目录
 
     private var catalogSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "推荐模型（HuggingFace）", systemImage: "globe")
-            ForEach(AIModelInfo.catalog) { model in
-                CatalogModelRow(model: model)
+        let visible = AIModelInfo.catalog.filter { model in
+            filter.includes(model) || modelManager.progressFor(model.id) != nil
+        }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                SectionHeader(title: "推荐模型", systemImage: "globe")
+                Spacer()
+                Picker(t("模型能力"), selection: $filter) {
+                    ForEach(Capability.allCases, id: \.self) { option in
+                        Text(t(option.rawValue)).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            if visible.isEmpty {
+                Button(t("显示全部模型")) { filter = .all }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
+                ForEach(visible) { model in
+                    CatalogModelRow(model: model)
+                }
             }
         }
     }
@@ -323,14 +366,15 @@ struct CatalogModelRow: View {
                         Text(model.description)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Text("\(model.sizeDescription) · \(model.estimatedRAMDescription)")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.secondary)
                         HStack(spacing: 6) {
-                            ModelBadge(text: model.sizeDescription)
-                            ModelBadge(text: model.estimatedRAMDescription, tint: .blue)
                             if model.supportsMultimodal {
-                                ModelBadge(text: "多模态", tint: .purple)
+                                ModelBadge(text: t("多模态"), tint: .purple)
                             }
                             if model.supportsToolCalling {
-                                ModelBadge(text: "工具调用", tint: .orange)
+                                ModelBadge(text: t("工具调用"), tint: .orange)
                             }
                         }
                     }
@@ -357,7 +401,7 @@ struct CatalogModelRow: View {
                         Label("下载", systemImage: "arrow.down.circle.fill")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.bordered)
                 }
             }
         }

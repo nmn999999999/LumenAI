@@ -60,15 +60,16 @@ enum AppTheme: String, CaseIterable, Codable, Sendable {
     /// 页面底色的基底（不透明纯色）。渐变与窗口兜底背景共用它，
     /// 保证「页面内」与「推出去的子页面」看到的是同一套底色。
     func pageBase(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? bubbleBackgroundDark : bubbleBackgroundLight
+        if self == .system { return Color(uiColor: .systemGroupedBackground) }
+        return scheme == .dark ? bubbleBackgroundDark : bubbleBackgroundLight
     }
 
     /// 页面渐变的色标：基底 → 基底 → 主题强调色。
     /// 窗口兜底背景（AppBackdrop）与页面背景共用同一组色标，两层不会对不上。
     func pageColors(for scheme: ColorScheme) -> [Color] {
         let base = pageBase(for: scheme)
-        let accent = accentColor.opacity(scheme == .dark ? 0.30 : 0.22)
-        return [base, base, accent]
+        let wash = base.mix(with: accentColor, by: scheme == .dark ? 0.07 : 0.045)
+        return [wash, base, base]
     }
 
     /// 页面背景：在基底色上叠一层向右下渐隐的主题色，让毛玻璃卡片、

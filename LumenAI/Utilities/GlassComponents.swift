@@ -9,15 +9,9 @@ struct GlassCard<Content: View>: View {
 
     var body: some View {
         content
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
-            .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
-    }
-}
-
-extension View {
-    func glassCard(cornerRadius: CGFloat = 24) -> some View {
-        padding(16)
-            .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: cornerRadius))
     }
 }
 
@@ -45,14 +39,16 @@ struct SectionHeader: View {
     let systemImage: String
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: systemImage)
+                .font(.body.weight(.medium))
                 .foregroundStyle(.tint)
-            Text(title)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            Text(t(title))
                 .font(.headline)
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 8)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
