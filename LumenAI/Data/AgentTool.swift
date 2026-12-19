@@ -646,8 +646,8 @@ enum BuiltInTools {
                 "name": .init(type: "string", description: "给用户看的模块名称（必填），≤40 字，如「文本工具集」", enumValues: nil),
                 "description": .init(type: "string", description: "模块做什么的一句话描述（≤300 字）", enumValues: nil),
                 "version": .init(type: "string", description: "版本号（可选，默认 1.0.0）；用相同 id 修正插件时递增", enumValues: nil),
-                "permissions": .init(type: "array", description: "权限字符串数组（可选，纯计算插件传空数组或省略）：仅支持 \"network\"（联网，nativeFetch 仅支持 https）与 \"storage\"（模块私有键值存储）；其他值会被拒绝", enumValues: nil),
-                "tools_js": .init(type: "string", description: "完整 JavaScript 源码（必填，≤20000 字符）。须调用 registerTool({name, description, parameters, run}) 注册一个或多个工具：name 为小写下划线风格且不与已有工具重名；parameters 是 {参数名:{type,description}}；run(args) 返回字符串（对象请 JSON.stringify），也可返回 Promise。需要 HTTP 时用 nativeFetch(url)（需声明 network 权限）；持久化用 storeGet/storeSet（需 storage）", enumValues: nil)
+                "permissions": .init(type: "array", description: "可选 JSON 字符串数组。纯计算传 [] 或省略，不要传字符串 \"[]\"。仅按需声明 network（HTTPS）或 storage（私有存储），如 [\"storage\"]。", enumValues: nil),
+                "tools_js": .init(type: "string", description: "完整 JavaScript 源码（必填，≤20000 字符），顶层调用 registerTool 注册 1–8 个工具。name 唯一且匹配 ^[a-z][a-z0-9_]{0,40}$；parameters 是参数名到 {type,description} 的映射，两字段均为字符串，无参数用 {}。必须提供 run(args) 函数而非 execute，args 为对象，返回字符串或 Promise<string>。联网用 nativeFetch(url)（network），持久化用 storeGet/storeSet（storage）。最小示例：\(PluginContract.example)", enumValues: nil)
             ],
             requiresApproval: true,
         ),

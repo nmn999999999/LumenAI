@@ -36,16 +36,15 @@ struct PluginInstallApprovalSheet: View {
             s.name = (dict["name"] as? String) ?? ""
             s.version = (dict["version"] as? String)?.isEmpty == false ? (dict["version"] as? String ?? "1.0.0") : "1.0.0"
             s.detail = (dict["description"] as? String) ?? ""
-            if let perms = dict["permissions"] as? [String] {
-                s.permissions = perms
-            } else if let single = dict["permissions"] as? String, !single.isEmpty {
-                s.permissions = [single]
-            }
+            let permissions = PluginContract.parsePermissions(dict["permissions"])
+            if case .ok(let names) = permissions { s.permissions = names }
             s.toolsJS = (dict["tools_js"] as? String) ?? ""
 
             if s.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || s.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.parseError = "插件参数缺少 id 或 name，无法安装。拒绝后 AI 会收到提示并重新生成。"
+            } else if case .invalid(let reason) = permissions {
+                self.parseError = "权限无效：\(reason)。仅允许 network 和 storage。"
             } else if s.toolsJS.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.parseError = "插件没有提供 tools.js 源码，无法安装。"
             } else {
@@ -245,15 +244,13 @@ struct PluginInstallSheetAnchor: View {
             .hidden()
             .sheet(item: $item) { call in
                 PluginInstallApprovalSheet(call: call) { decision in
-                    AgentApprovalCenter.shared.resolve(decision)
+                    AgentApprovalCenter.shared.resolve(decision, id: call.id)
                 }
                 .interactiveDismissDisabled()
                 .onDisappear {
                     // 异常路径（任务取消把等待按拒绝收掉等）卡片消失却没走按钮时：
                     // 若中心仍在等待，按拒绝兜底，绝不让 AgentService 永久阻塞。
-                    if AgentApprovalCenter.shared.isWaiting {
-                        AgentApprovalCenter.shared.resolve(.deny)
-                    }
+                    AgentApprovalCenter.shared.resolve(.deny, id: call.id)
                 }
             }
     }

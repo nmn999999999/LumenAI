@@ -25,7 +25,7 @@ final class LiveActivityManager {
     /// 没有这个标记的话，用户一边跑 agent 一边下模型，后启动的那个会把前一个的卡片顶掉 ——
     /// 表现是灵动岛的内容突然变成另一个任务的，用户以为串了。
     /// 现在下载只在"没有 agent 任务在跑"时才起卡片。
-    enum Kind { case agent, download }
+    enum Kind: Equatable { case agent, download(String) }
 
     private var currentKind: Kind?
     private var activity: Activity<LumenAIActivityAttributes>?
@@ -51,35 +51,32 @@ final class LiveActivityManager {
         guard isAvailable else { return }
         // 下载不抢 agent 的卡片：agent 任务是用户主动发起的、正在等的，
         // 而下载是背景活，谁在等谁优先。
-        if kind == .download, currentKind == .agent { return }
-        Task {
-            // 先结束旧的：同屏两张卡片会把内容糊在一起
-            await endAllStale()
-            do {
-                let attributes = LumenAIActivityAttributes(conversationTitle: conversationTitle)
-                activity = try Activity.request(
-                    attributes: attributes,
-                    content: ActivityContent(state: state, staleDate: nil)
-                )
-                currentKind = kind
-                lastPush = Date()
-            } catch {
-                // 不弹错给用户：灵动岛只是"锦上添花"，申请不到不该打断任何正在做的事。
-                print("[LiveActivity] 申请失败（不影响主流程）: \(error.localizedDescription)")
-            }
+        if case .download = kind, currentKind == .agent { return }
+        do {
+            let previous = activity
+            let attributes = LumenAIActivityAttributes(conversationTitle: conversationTitle, isDownload: kind != .agent)
+            activity = try Activity.request(attributes: attributes, content: ActivityContent(state: state, staleDate: nil))
+            currentKind = kind
+            lastPush = Date()
+            if let previous { Task { await previous.end(nil, dismissalPolicy: .immediate) } }
+        } catch {
+            print("[LiveActivity] 申请失败: \(error.localizedDescription)")
         }
     }
 
     /// 更新状态。默认受 `minInterval` 节流；`force: true` 用于阶段切换这类
     /// 必须立刻可见的时刻（例如"完成 / 失败"）。
     func update(_ state: LumenAIActivityAttributes.ContentState,
+                kind: Kind = .agent,
                 force: Bool = false,
                 alert: (title: String, body: String)? = nil) {
-        guard isAvailable, let activity else { return }
+        guard isAvailable, currentKind == kind, let activity else { return }
+        var state = state
+        state.startedAt = activity.content.state.startedAt
         let now = Date()
         // 带 alert 的更新**不受节流限制**：节流是为了少打扰，而 alert 恰恰是
         // "这一刻必须被看到"的语义，因为被节流延后它就失去意义了。
-        if alert == nil, !force, now.timeIntervalSince(lastPush) < minInterval { return }
+        if alert == nil, !force, state.phase == activity.content.state.phase, now.timeIntervalSince(lastPush) < minInterval { return }
         lastPush = now
         Task {
             let config = alert.map {
@@ -99,15 +96,19 @@ final class LiveActivityManager {
     /// 结束（带一个"结果状态"再收：直接消失会让用户来不及看到结论）
     func end(state: LumenAIActivityAttributes.ContentState? = nil,
              dismissAfter: TimeInterval = 4,
-             kind: Kind? = nil) {
+             kind: Kind = .agent) {
         // 指定 kind 时只有"当前卡片就是这一类"才收 —— 否则下载结束会把
         // 正在跑的 agent 卡片一起收掉，而 agent 那边还在等用户看进度。
-        if let kind, currentKind != kind { return }
+        guard currentKind == kind else { return }
         guard let activity else { return }
         self.activity = nil
         currentKind = nil
         Task {
-            let content = state.map { ActivityContent(state: $0, staleDate: nil) }
+            let content = state.map { lastState in
+                var result = lastState
+                result.startedAt = activity.content.state.startedAt
+                return ActivityContent(state: result, staleDate: nil)
+            }
             await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(dismissAfter)))
         }
     }
@@ -116,10 +117,8 @@ final class LiveActivityManager {
     /// 为什么需要：App 被强杀时活动不会自动消失（它是系统的，不是我们的），
     /// 用户之后会在岛上一直看到一张永远不动的旧卡片。所以启动时清一次。
     func endAllStale() async {
-        for a in Activity<LumenAIActivityAttributes>.activities {
+        for a in Activity<LumenAIActivityAttributes>.activities where a.id != activity?.id {
             await a.end(nil, dismissalPolicy: .immediate)
         }
-        activity = nil
-        currentKind = nil
     }
 }

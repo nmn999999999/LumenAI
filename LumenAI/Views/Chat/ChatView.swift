@@ -86,6 +86,7 @@ struct ChatView: View {
     @ObservedObject private var todoStore = TodoStore.shared
     /// 待授权请求现在由它统一持有（灵动岛上的按钮也要能恢复同一个请求）。
     @ObservedObject private var approvalCenter = AgentApprovalCenter.shared
+    @Environment(\.openPhoneGuide) private var openPhoneGuide
     /// 聊天页要直接读写设置里的「联网搜索」开关（与设置页共用同一份值）。
     @ObservedObject private var chatSettings = SettingsStorage.shared
     @EnvironmentObject private var theme: LumenAIApp.ThemeObserver
@@ -148,7 +149,6 @@ struct ChatView: View {
     struct PendingApproval: Identifiable {
         let id = UUID()
         let call: ChatMessage.ToolCall
-        let continuation: CheckedContinuation<ApprovalDecision, Never>
     }
 
     /// Agent 模式下整个 agent run() 周期共享同一个 assistant 气泡 id。
@@ -184,7 +184,7 @@ struct ChatView: View {
                 lifecycleObservers(standardSheets(chatRootVStack))
                     .approvalAlert(
                         pending: $pendingApproval,
-                        isWaiting: approvalCenter.isWaiting,
+                        requestID: approvalCenter.requestID,
                         detail: approvalAlertDetail
                     )
             )
@@ -959,14 +959,9 @@ struct ChatView: View {
                     .accessibilityLabel(t("对话列表"))
             }
         }
-        // 顶栏**只留这两个**。原来这里是 6 个按钮（对话列表 / 任务清单 / 助手 / 搜索 /
-        // 模型 / 新建），其中模型菜单还带一个**文字标签**（"deepseek · deepseek-chat" 这种），
-        // 宽度直接吃掉了 inline 标题 —— 用户反馈"会挡住标题"指的就是它。
-        //
-        // 分工原则（改动的依据）：顶栏放**和"这一段对话"有关的导航动作**，
-        // 底栏放**和"这一句话怎么发出去"有关的动作**（模型 / 助手 / 任务 / 搜索）。
-        // 这不是纯粹按好看分的：模型和助手是"发消息前要确认的上下文"，
-        // 放在输入框旁边（手指所在的位置）比放在屏幕最上方更贴合使用顺序。
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("手机指导", systemImage: "hand.tap", action: openPhoneGuide)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
                 chatStore.createNew()
@@ -1411,12 +1406,8 @@ struct ChatView: View {
                     // create_plugin 要展示完整源码与权限 → 走 App 根层的专用安装卡片
                     //（MainTabView 的 PluginInstallSheetAnchor 观察中心的 pendingInstallCall）；
                     // 其余工具继续走这里的通用授权 alert。
-                    if call.name == "create_plugin" {
-                        AgentApprovalCenter.shared.parkInstall(call, cont)
-                    } else {
-                        AgentApprovalCenter.shared.park(callName: call.title ?? call.name, cont)
-                        pendingApproval = PendingApproval(call: call, continuation: cont)
-                    }
+                    pendingApproval = call.name == "create_plugin" ? nil : PendingApproval(call: call)
+                    AgentApprovalCenter.shared.park(call, cont)
                 }
             }
         )
@@ -2104,38 +2095,39 @@ final class AgentTokenBuffer {
 /// "unable to type-check in reasonable time"）。搬进独立方法后，约束求解在两个较小的
 /// 表达式上各自计时。private 扩展定义在同文件，故能见到 ChatView 的私有嵌套类型。
 private extension View {
-    @ViewBuilder
     func approvalAlert(pending: Binding<ChatView.PendingApproval?>,
-                       isWaiting: Bool,
+                       requestID: String?,
                        detail: String) -> some View {
         let title = "需要执行「\(pending.wrappedValue?.call.title ?? pending.wrappedValue?.call.name ?? "工具")」吗?"
-        self.alert(
+        let displayedID = pending.wrappedValue?.call.id
+        let decide: (ApprovalDecision) -> Void = { decision in
+            guard let displayedID, pending.wrappedValue?.call.id == displayedID else { return }
+            AgentApprovalCenter.shared.resolve(decision, id: displayedID)
+            pending.wrappedValue = nil
+        }
+        return self.alert(
             title,
             isPresented: Binding(
-                get: { pending.wrappedValue != nil && isWaiting },
+                get: { displayedID != nil && displayedID == requestID },
                 set: { if !$0 {
                     // 自动关闭（如返回上一级）= 拒绝，避免 AgentService 永久阻塞。
                     // 走中心恢复：它保证只生效一次 —— 用户可能在弹窗和灵动岛按钮间"两个都点到"。
-                    AgentApprovalCenter.shared.resolve(.deny)
-                    pending.wrappedValue = nil
+                    decide(.deny)
                 } }
             )
         ) {
             Button("拒绝", role: .destructive) {
-                AgentApprovalCenter.shared.resolve(.deny)
-                pending.wrappedValue = nil
+                decide(.deny)
             }
             // 本会话内总是允许：消掉「同一个工具在循环里被反复弹窗」造成的审批疲劳。
             // 作用域是 AgentService 本次 run（一个 agent 任务），不是整个对话 ——
             // 理由见 AgentService.run 里 runApprovedTools 的注释（对话级授权会让
             // 被注入污染过的上下文拥有静默触发副作用工具的能力）。
-            Button("本会话内总是允许") {
-                AgentApprovalCenter.shared.resolve(.alwaysForSession)
-                pending.wrappedValue = nil
+            Button("本次任务中始终允许") {
+                decide(.alwaysForSession)
             }
-            Button("允许") {
-                AgentApprovalCenter.shared.resolve(.once)
-                pending.wrappedValue = nil
+            Button("仅允许一次") {
+                decide(.once)
             }
         } message: {
             Text(detail).lineLimit(16)

@@ -136,11 +136,23 @@ jobs:
       - name: Pre-build code check
         run: |
           set -euo pipefail
-          COUNT=$(find LumenAI LumenAIWidget -name '*.swift' | wc -l | tr -d ' ')
+          COUNT=$(find LumenAI LumenAIWidget LumenGuideBroadcast -name '*.swift' | wc -l | tr -d ' ')
           echo "=== Swift 语法解析：$COUNT 个文件 ==="
-          find LumenAI LumenAIWidget -name '*.swift' -print0 \
+          find LumenAI LumenAIWidget LumenGuideBroadcast -name '*.swift' -print0 \
             | xargs -0 xcrun swiftc -parse
           echo "✅ Swift 语法全部通过"
+
+          swiftc -o /tmp/plugin_contract_tests \
+            LumenAI/Services/Plugin/PluginContract.swift tests/plugin_contract/main.swift
+          /tmp/plugin_contract_tests
+          node tests/plugin_contract/registration.cjs
+
+          swiftc -o /tmp/rootfs_install_tests \
+            LumenAI/Services/Linux/RootfsInstaller.swift tests/rootfs_install/main.swift
+          /tmp/rootfs_install_tests
+
+          swiftc -o /tmp/guide_tests LumenAI/LiveActivity/GuideStep.swift tests/phone_guide/main.swift
+          /tmp/guide_tests
 
           # Benchmark 成功判定契约的单元测试。纯函数、只依赖 Foundation，
           # 单独 swiftc 编译即可跑，不需要模拟器 —— 所以没有 test target 也能每次都跑。
@@ -325,6 +337,15 @@ jobs:
       #      前面，否则 do_mount("devpts") 返回 -ENODEV，而 LinuxPTY.c 那行是 panic()。
       #      链接顺序由 liblumen-linux.a 的成员顺序保证，这条断言就是防它被改回去；
       #   3) __percpu_first 的页对齐 —— 不对齐的话内核第一条断言就 panic("BUG!")。
+      - name: Verify embedded guide and widget
+        run: |
+          set -eu
+          plugins=build/Build/Products/Release-iphoneos/LumenAI.app/PlugIns
+          test -x "$plugins/LumenAIWidget.appex/LumenAIWidget"
+          guide="$plugins/LumenGuideBroadcast.appex"
+          test -x "$guide/LumenGuideBroadcast"
+          test "$(plutil -extract NSExtension.RPBroadcastProcessMode raw "$guide/Info.plist")" = RPBroadcastProcessModeSampleBuffer
+
       - name: Assert Linux kernel is linked and ordered
         run: |
           set -euo pipefail

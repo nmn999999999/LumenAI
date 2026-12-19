@@ -88,8 +88,7 @@ final class LinuxBoot: ObservableObject {
     /// 会话 tty 输出（已做 ANSI 清洗）。上限 256 KB。
     @Published private(set) var sessionText = ""
     @Published private(set) var sessionPid: Int32 = 0
-    /// 导入进度（0…1）；导入时才有意义。
-    @Published private(set) var importProgress: Double = 0
+    @Published private(set) var preparingRootfs = false
     /// 最近一次取到的内存快照（客户机 + 宿主）。
     @Published private(set) var mem = MemSnapshot()
     /// 最近一次取到的网卡状态。
@@ -192,12 +191,13 @@ final class LinuxBoot: ObservableObject {
     // MARK: - 状态刷新
 
     /// 用 C 侧的真值重算一次 phase（链接/rootfs/启动/会话）。
-    func refresh() {
+    func refresh(retry: Bool = false) {
+        guard !preparingRootfs, phase != .booting else { return }
         guard LinuxMode.isLinked else { phase = .unlinked; return }
-        if case .failed = phase { return }              // 失败信息保留，别被覆盖
+        if case .failed = phase, !retry { return }
         if LinuxMode.isStopped { phase = .stopped; return }
         if LinuxMode.isSessionActive { phase = .running; return }
-        if LinuxMode.isBooted { phase = .ready; return }
+        if LinuxMode.isBooted { phase = .running; return }
         phase = lumen_linux_rootfs_ready(Self.rootDirectory.path) ? .ready : .needsRootfs
     }
 
@@ -287,9 +287,15 @@ final class LinuxBoot: ObservableObject {
     /// 阻塞、耗时（实测导入 ~3 MB 解包，秒级），所以放到后台线程。
     func importRootfs(from tarball: URL) async -> Bool {
         guard LinuxMode.isLinked else { phase = .unlinked; return false }
+        guard !preparingRootfs, phase == .needsRootfs else { return false }
+        preparingRootfs = true
+        defer { preparingRootfs = false }
+        return await installRootfs(from: tarball)
+    }
+
+    private func installRootfs(from tarball: URL) async -> Bool {
         do {
             try FileManager.default.createDirectory(at: Self.supportDirectory, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(at: Self.rootDirectory, withIntermediateDirectories: true)
             if tarball.standardizedFileURL != Self.tarballURL.standardizedFileURL {
                 try? FileManager.default.removeItem(at: Self.tarballURL)
                 try FileManager.default.copyItem(at: tarball, to: Self.tarballURL)
@@ -300,17 +306,26 @@ final class LinuxBoot: ObservableObject {
         }
 
         let tar = Self.tarballURL.path
-        let root = Self.rootDirectory.path
-        phase = .needsRootfs
-        importProgress = 0
+        let root = Self.rootDirectory
 
         let result: String? = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                var errbuf = [CChar](repeating: 0, count: 1024)
-                let ok = lumen_linux_import_rootfs(tar, root, &errbuf, 1024)
-                // String(cString:) 已废弃（要自己截到 NUL）；这里照它的语义手工截。
-                let bytes = errbuf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-                continuation.resume(returning: ok ? nil : String(decoding: bytes, as: UTF8.self))
+                do {
+                    try RootfsInstaller.install(at: root) { destination in
+                        var errbuf = [CChar](repeating: 0, count: 1024)
+                        guard lumen_linux_import_rootfs(tar, destination, &errbuf, 1024) else {
+                            let bytes = errbuf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+                            throw NSError(domain: "fakefs", code: 1, userInfo: [
+                                NSLocalizedDescriptionKey: String(decoding: bytes, as: UTF8.self)
+                            ])
+                        }
+                    }
+                    continuation.resume(returning: nil)
+                } catch let error as POSIXError where error.code == .ENOTEMPTY || error.code == .EEXIST {
+                    continuation.resume(returning: "Linux 目录中已有数据，已停止导入以防覆盖。")
+                } catch {
+                    continuation.resume(returning: error.localizedDescription)
+                }
             }
         }
 
@@ -318,16 +333,21 @@ final class LinuxBoot: ObservableObject {
             phase = .failed(message)
             return false
         }
-        importProgress = 1
         phase = .ready
         return true
     }
 
     /// 从 iSH 官方 release 下载 rootfs 并导入（和 iSH 自己用的是同一个 tarball）。
     func downloadOfficialRootfs() async -> Bool {
+        guard !preparingRootfs, phase == .needsRootfs else { return false }
+        preparingRootfs = true
+        defer { preparingRootfs = false }
         do {
-            let (tmp, _) = try await URLSession.shared.download(from: Self.officialRootfsURL)
-            return await importRootfs(from: tmp)
+            let (tmp, response) = try await URLSession.shared.download(from: Self.officialRootfsURL)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            return await installRootfs(from: tmp)
         } catch {
             phase = .failed("下载 rootfs 失败：\(error.localizedDescription)")
             return false
@@ -339,6 +359,7 @@ final class LinuxBoot: ObservableObject {
     /// 启动 Linux 内核。rootfs 没导入会被 C 侧拦住（返回 -4），不会盲起一个必 panic 的内核。
     func boot() async -> Bool {
         guard LinuxMode.isLinked else { phase = .unlinked; return false }
+        guard phase == .ready, !preparingRootfs else { return false }
         guard lumen_linux_rootfs_ready(Self.rootDirectory.path) else {
             phase = .needsRootfs
             return false
@@ -362,7 +383,7 @@ final class LinuxBoot: ObservableObject {
                 // 官方 rootfs 里没有这个文件（实测），缺了它客户机的 musl 解析器退回 127.0.0.1，
                 // 表现是"网卡 up 着、地址也有、域名一个都解析不了"。必须排在开会话之前。
                 dnsRC = await Self.injectResolvConf()
-                phase = .ready
+                phase = .running
                 return true
             }
             if case .failed = phase { return false }
@@ -419,12 +440,11 @@ final class LinuxBoot: ObservableObject {
     }
 
     /// 把用户敲的一行（会补尾随换行）写进会话 tty。
-    func send(_ line: String) {
-        guard LinuxMode.isSessionActive else { return }
+    func send(_ line: String) -> Bool {
+        guard LinuxMode.isSessionActive, !line.utf8.contains(0) else { return false }
         let text = line.hasSuffix("\n") ? line : line + "\n"
-        sessionText += text                          // 本地回显：真 tty 的回显要等内核绕一圈
-        text.withCString { ptr in
-            _ = lumen_linux_session_write(ptr, UInt32(strlen(ptr)))
+        return text.withCString { ptr in
+            lumen_linux_session_write(ptr, UInt32(strlen(ptr))) == 0
         }
     }
 

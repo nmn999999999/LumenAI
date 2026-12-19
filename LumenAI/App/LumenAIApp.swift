@@ -28,10 +28,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // resolver 还是 nil，那次点击就**静默失效**了；而用户切回 App 后弹窗关闭
         // 又会被当成"拒绝"—— 于是"我点了允许，回去看到被拒绝了"。
         // didFinishLaunchingWithOptions 本身就在主线程上，直接同步注册即可。
-        ApprovalBridge.resolver = { approve in
-            Task { @MainActor in
-                AgentApprovalCenter.shared.resolveFromLiveActivity(approve: approve)
-            }
+        ApprovalBridge.resolver = { approve, id in
+            AgentApprovalCenter.shared.resolveFromLiveActivity(approve: approve, id: id)
         }
         return true
     }

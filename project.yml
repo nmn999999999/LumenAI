@@ -46,6 +46,8 @@ targets:
       # 而表现是"代码都写了、装上去灵动岛就是不出来"，最难查的那类问题。
       - target: LumenAIWidget
         embed: true
+      - target: LumenGuideBroadcast
+        embed: true
       # CosyVoice3 引擎（MLX）—— 只引入这一个 product，不拉其它模型库
       - package: SpeechSwift
         product: CosyVoiceTTS
@@ -66,6 +68,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: LumenAI
         PRODUCT_BUNDLE_IDENTIFIER: com.lumenai.app
+        CODE_SIGN_ENTITLEMENTS: Guide.entitlements
         # iOS 26 App 图标：Icon Composer 工程（appicon.icon）作为官方 AppIcon 源，
         # 由 actool 用 Icon Composer 渲染管线生成含液态玻璃效果的全部变体
         ASSETCATALOG_COMPILER_APPICON_NAME: appicon
@@ -119,6 +122,32 @@ targets:
         # "_res_9_ninit undefined"，看着像代码写错，其实是链接缺库）。上游 iSH 也链它。
         OTHER_LDFLAGS: $(inherited) -framework Metal -framework Accelerate -framework Foundation -framework WebKit -Wl,-u,_lumen_linux_kernel_entry -Wl,-u,_lumen_linux_emu_marker -Wl,-force_load,$(SRCROOT)/third_party/ish/build/ReleaseLinux-iphoneos/liblumen-linux.a $(SRCROOT)/third_party/ish/build/ReleaseLinux-iphoneos/meson/libish_emu.a $(SRCROOT)/third_party/ish/build/ReleaseLinux-iphoneos/meson/libfakefs.a $(SRCROOT)/third_party/ish/deps/build/Release-iphoneos/libarchive.a -lsqlite3 -liconv -lresolv
 
+  LumenGuideBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LumenGuideBroadcast
+      - path: LumenAI/LiveActivity/GuideReader.swift
+      - path: LumenAI/LiveActivity/GuideActivity.swift
+      - path: LumenAI/LiveActivity/GuideStep.swift
+    info:
+      path: LumenGuideBroadcast/Info.plist
+      properties:
+        CFBundleDisplayName: LumenAI 手机指导
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lumenai.app.guide
+        CODE_SIGN_ENTITLEMENTS: Guide.entitlements
+        MARKETING_VERSION: 0.3.87
+        CURRENT_PROJECT_VERSION: 87
+        SKIP_INSTALL: YES
+
   # 灵动岛 / 锁屏实时活动扩展。
   LumenAIWidget:
     type: app-extension
@@ -133,6 +162,9 @@ targets:
       # 它必须能构造出这两个 AppIntent 才能把按钮画出来（执行仍在 App 进程）。
       # 漏了它，扩展那边会报"找不到类型"，而报错位置指向按钮代码，看着像 UI 写错。
       - path: LumenAI/LiveActivity/ApprovalIntents.swift
+      - path: LumenAI/LiveActivity/GuideActivity.swift
+      - path: LumenAI/LiveActivity/GuideStep.swift
+      - path: LumenAI/LiveActivity/RefreshGuideIntent.swift
     info:
       path: LumenAIWidget/Info.plist
       properties:

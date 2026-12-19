@@ -67,11 +67,12 @@ enum PluginCreator {
         }
 
         // 权限白名单：宁可拒绝也不带着不认识的权限安装（权限字符串决定引擎暴露哪些原生桥）。
-        let permissions = parsePermissions(args["permissions"])
-        if case .invalid(let bad) = permissions {
-            return "错误: 不支持的权限「\(bad)」，只允许 network（联网，仅 https）与 storage（模块本地存储）；纯计算插件传空数组即可"
+        let perms: [String]
+        switch PluginContract.parsePermissions(args["permissions"]) {
+        case .ok(let names): perms = names
+        case .invalid(let bad):
+            return "错误: 权限无效「\(bad)」。permissions 请传 [] 或字符串数组，仅支持 network 和 storage。"
         }
-        let perms = permissions.value
 
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         let manifest = PluginManifest(
@@ -89,12 +90,14 @@ enum PluginCreator {
         // 或脚本求值后没有注册出任何工具（语法错/异常也会走到这里）。
         let preflight = await loadEngineOffActor(manifest: manifest, toolsJS: toolsJS)
         guard let engine = preflight else {
-            return "错误: 脚本预检失败/超时：tools.js 无法加载，或没有通过 registerTool 注册任何工具。"
-                + "请检查 JS 语法（JSCore 环境），确认源码末尾调用了 registerTool({name, description, parameters, run})，然后用修正后的源码重试"
+            return "错误: 脚本加载失败或超时。检查 JavaScript 语法和 parameters 格式。示例：\(PluginContract.example)"
+        }
+        if engine.hasInvalidRegistration {
+            return "错误: registerTool 需要字符串 name 和函数 run(args)，不支持 execute。请修正后用原 id 重试。示例：\(PluginContract.example)"
         }
         let registered = engine.tools
         guard !registered.isEmpty else {
-            return "错误: 脚本预检通过但没有注册任何工具（registerTool 的参数必须含字符串 name 和函数 run）"
+            return "错误: 未注册工具，请在脚本顶层调用 registerTool。示例：\(PluginContract.example)"
         }
         guard registered.count <= maxTools else {
             return "错误: 一个插件最多注册 \(maxTools) 个工具（当前 \(registered.count) 个），请拆分或只保留核心工具"
@@ -159,44 +162,6 @@ enum PluginCreator {
     }
 
     // MARK: - 私有工具
-
-    private enum PermissionParse {
-        case ok([String])
-        /// 白名单外的权限名
-        case invalid(String)
-        var value: [String] { if case .ok(let v) = self { return v }; return [] }
-    }
-
-    /// 模型可能把 permissions 传成数组、字符串甚至 null，统一归一化；去重保序。
-    private static func parsePermissions(_ raw: Any?) -> PermissionParse {
-        var names: [String] = []
-        func add(_ s: String) {
-            let t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !t.isEmpty, t != "none" else { return }
-            guard t == "network" || t == "storage" else {
-                names = ["__bad__:\(t)"]
-                return
-            }
-            if !names.contains(t) { names.append(t) }
-        }
-        if let arr = raw as? [Any] {
-            for item in arr {
-                if let s = item as? String { add(s) } else { return .invalid(String(String(describing: item).prefix(20))) }
-                if let bad = names.first(where: { $0.hasPrefix("__bad__:") }) {
-                    return .invalid(String(bad.dropFirst("__bad__:".count)))
-                }
-            }
-        } else if let s = raw as? String {
-            // 容错："network,storage" / "network storage"
-            s.split(whereSeparator: { [",", " ", "，", ";"].contains($0) }).forEach { add(String($0)) }
-            if let bad = names.first(where: { $0.hasPrefix("__bad__:") }) {
-                return .invalid(String(bad.dropFirst("__bad__:".count)))
-            }
-        } else if raw != nil, !(raw is NSNull) {
-            return .invalid(String(String(describing: raw ?? "").prefix(20)))
-        }
-        return .ok(names)
-    }
 
     private static func parseArgs(_ json: String) -> [String: Any]? {
         guard let data = json.data(using: .utf8),

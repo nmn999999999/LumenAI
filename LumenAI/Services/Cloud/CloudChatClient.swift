@@ -223,6 +223,18 @@ enum CloudChatClient {
 
     // MARK: - OpenAI tools 协议
 
+    private static func toolProperties(_ tool: AgentToolDefinition) -> [String: [String: Any]] {
+        var properties = tool.parameters.mapValues { schema -> [String: Any] in
+            var property: [String: Any] = ["type": schema.type, "description": schema.description]
+            if let enums = schema.enumValues, !enums.isEmpty { property["enum"] = enums }
+            return property
+        }
+        if tool.id == "create_plugin" {
+            properties["permissions"]?["items"] = ["type": "string", "enum": PluginContract.permissions] as [String: Any]
+        }
+        return properties
+    }
+
     /// OpenAI Chat Completions: tools 字段格式
     /// https://platform.openai.com/docs/guides/function-calling
     static func openAIToolsPayload(_ tools: [AgentToolDefinition]) -> [[String: Any]] {
@@ -233,11 +245,7 @@ enum CloudChatClient {
                 if desc.contains("必填") { return name }
                 return nil
             }
-            let params = tool.parameters.mapValues { schema -> [String: Any] in
-                var d: [String: Any] = ["type": schema.type, "description": schema.description]
-                if let enums = schema.enumValues, !enums.isEmpty { d["enum"] = enums }
-                return d
-            }
+            let params = toolProperties(tool)
             return [
                 "type": "function",
                 "function": [
@@ -335,11 +343,7 @@ enum CloudChatClient {
     /// Gemini tools 协议：functionDeclarations (与 Anthropic / OpenAI 不一样)
     static func geminiToolsPayload(_ tools: [AgentToolDefinition]) -> [String: Any] {
         let declarations: [[String: Any]] = tools.map { tool in
-            let params = tool.parameters.mapValues { schema -> [String: Any] in
-                var d: [String: Any] = ["type": schema.type, "description": schema.description]
-                if let enums = schema.enumValues, !enums.isEmpty { d["enum"] = enums }
-                return d
-            }
+            let params = toolProperties(tool)
             return [
                 "name": tool.name,
                 "description": tool.description,
@@ -470,11 +474,7 @@ enum CloudChatClient {
     /// Anthropic tools 协议：name + description + input_schema
     static func claudeToolsPayload(_ tools: [AgentToolDefinition]) -> [[String: Any]] {
         tools.map { tool in
-            let params = tool.parameters.mapValues { schema -> [String: Any] in
-                var d: [String: Any] = ["type": schema.type, "description": schema.description]
-                if let enums = schema.enumValues, !enums.isEmpty { d["enum"] = enums }
-                return d
-            }
+            let params = toolProperties(tool)
             return [
                 "name": tool.name,
                 "description": tool.description,

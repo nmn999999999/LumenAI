@@ -331,7 +331,7 @@ final class ModelManager: ObservableObject {
                          phase: .downloading, step: 0, totalSteps: nil,
                          detail: item.fileName, progress: progress[id] ?? 0,
                          startedAt: Date()),
-            kind: .download)
+            kind: .download(id))
 
         let session = backgroundSessionHandle
         guard let target = item.currentURL else {
@@ -448,7 +448,7 @@ final class ModelManager: ObservableObject {
                 title: "下载的文件不可用",
                 phase: .failed, step: 0, totalSteps: nil,
                 detail: item.name, progress: nil, startedAt: Date()),
-                kind: .download)
+                kind: .download(id))
             return
         }
 
@@ -471,11 +471,12 @@ final class ModelManager: ObservableObject {
                 title: "模型已下载，可以去「本地模型」里加载",
                 phase: .done, step: 0, totalSteps: nil,
                 detail: item.name, progress: 1, startedAt: Date()),
-                kind: .download)
+                kind: .download(id))
         } catch {
             lastError = "保存文件失败: \(error.localizedDescription)"
             clearPending(id: id)
             finishDownload(id: id)
+            LiveActivityManager.shared.end(kind: .download(id))
         }
     }
 
@@ -486,7 +487,7 @@ final class ModelManager: ObservableObject {
             title: "正在下载模型 \(item.name)",
             phase: .downloading, step: 0, totalSteps: nil,
             detail: "\(Int(value * 100))% · \(item.fileName)",
-            progress: value, startedAt: Date()))
+            progress: value, startedAt: Date()), kind: .download(id))
     }
 
 
@@ -542,7 +543,7 @@ final class ModelManager: ObservableObject {
         LiveActivityManager.shared.end(state: .init(
             title: "模型下载失败", phase: .failed, step: 0, totalSteps: nil,
             detail: lastError, progress: nil, startedAt: Date()),
-            kind: .download)
+            kind: .download(id))
     }
 
     /// App 启动时把上次没下完的接着下。
@@ -595,11 +596,9 @@ final class ModelManager: ObservableObject {
         // 取消要从待下载清单里一起摘掉，否则下次启动 resumePendingDownloads()
         // 会把它**重新启动** —— 用户明明点了取消，重启后它又自己下起来了。
         clearPending(id: id)
-        sessions[id]?.invalidateAndCancel()
-        sessions[id] = nil
         activeTasks[id]?.cancel()
-        activeTasks[id] = nil
-        progress[id] = nil
+        finishDownload(id: id)
+        LiveActivityManager.shared.end(dismissAfter: 0, kind: .download(id))
     }
 
     // MARK: - 从「文件」导入（用户自行下载的 gguf）

@@ -14,6 +14,7 @@ struct LinuxSessionPanel: View {
     @ObservedObject private var linux = LinuxBoot.shared
     @Binding var input: String
     @State private var showImporter = false
+    @State private var confirmShutdown = false
     @State private var errorText: String?
 
     private let bottomAnchor = "linux-session-bottom"
@@ -76,10 +77,19 @@ struct LinuxSessionPanel: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text(linux.phase.label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            actions
+            if linux.preparingRootfs {
+                ProgressView("正在准备 Linux 文件系统…")
+                    .controlSize(.small)
+                    .font(.caption)
+            } else {
+                if case .failed = linux.phase {
+                    Text(linux.phase.label).font(.caption).foregroundStyle(.red)
+                } else {
+                    Text(linux.phase == .running && linux.sessionPid == 0 ? "内核已启动，请打开会话" : linux.phase.label)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                actions
+            }
         }
     }
 
@@ -103,13 +113,20 @@ struct LinuxSessionPanel: View {
                 .foregroundStyle(.orange)
 
         case .needsRootfs:
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                if FileManager.default.fileExists(atPath: LinuxBoot.tarballURL.path) {
+                    Button("从本机缓存导入") {
+                        errorText = nil
+                        Task { _ = await linux.importRootfs(from: LinuxBoot.tarballURL) }
+                    }
+                    .buttonStyle(.glass)
+                }
                 Button("下载官方 rootfs") {
                     errorText = nil
                     Task { _ = await linux.downloadOfficialRootfs() }
                 }
                 .buttonStyle(.glass)
-                Button("从文件导入…") { showImporter = true }
+                Button("从文件导入…") { errorText = nil; showImporter = true }
                     .buttonStyle(.glass)
             }
             .font(.caption)
@@ -135,7 +152,7 @@ struct LinuxSessionPanel: View {
         case .running:
             HStack(spacing: 8) {
                 if linux.sessionPid == 0 {
-                    Button("开一个会话") { _ = linux.startShell() }
+                    Button("打开会话") { errorText = nil; _ = linux.startShell() }
                         .buttonStyle(.glass)
                         .font(.caption)
                 }
@@ -143,10 +160,16 @@ struct LinuxSessionPanel: View {
                     .buttonStyle(.glass)
                     .font(.caption)
                 Button("关闭 Linux", role: .destructive) {
-                    Task { _ = await linux.shutdown() }
+                    confirmShutdown = true
                 }
                 .buttonStyle(.glass)
                 .font(.caption)
+                .confirmationDialog("要关闭 Linux 吗？", isPresented: $confirmShutdown, titleVisibility: .visible) {
+                    Button("关闭 Linux", role: .destructive) { Task { _ = await linux.shutdown() } }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("所有 Linux 进程都会停止，重新启动 Linux 需要退出并重新打开 LumenAI。只想离开终端，请点左上角的关闭。")
+                }
             }
 
         case .stopped:
@@ -154,16 +177,14 @@ struct LinuxSessionPanel: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-        case .failed(let why):
-            VStack(alignment: .leading, spacing: 6) {
-                Text(why).font(.caption2).foregroundStyle(.red)
-                Button("重试") {
-                    linux.refresh()
-                    Task { await linux.refreshDiagnostics() }
-                }
-                    .buttonStyle(.glass)
-                    .font(.caption)
+        case .failed:
+            Button("重试") {
+                errorText = nil
+                linux.refresh(retry: true)
+                Task { await linux.refreshDiagnostics() }
             }
+            .buttonStyle(.glass)
+            .font(.caption)
         }
     }
 
@@ -268,13 +289,18 @@ struct LinuxSessionPanel: View {
                     }
                     .disabled(input.isEmpty)
                 }
+                .disabled(linux.sessionPid == 0)
             }
         }
     }
 
     private func sendLine() {
-        let line = input
+        guard linux.send(input) else {
+            errorText = "命令未送达，已保留输入。请检查会话是否仍在运行。"
+            linux.refresh()
+            return
+        }
+        errorText = nil
         input = ""
-        linux.send(line)
     }
 }

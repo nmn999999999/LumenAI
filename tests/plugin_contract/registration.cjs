@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = name => fs.readFileSync(`LumenAI/Services/Plugin/${name}.swift`, 'utf8');
+const preamble = source('JSPluginEngine').match(/let preamble = """([\s\S]*?)"""/)[1];
+const example = source('PluginContract').match(/static let example = "(.*)"/)[1];
+const context = vm.createContext({});
+vm.runInContext(preamble + example, context);
+assert.equal(context.__invalidRegistration, false);
+const tools = JSON.parse(context.__pluginTools());
+assert.equal(tools.length, 1);
+assert.equal(tools[0].parameters.text.type, 'string');
+const input = 'LumenAI 自测 42';
+let response;
+context.__callToolAsync(tools[0].name, JSON.stringify({ text: input }), value => { response = value; });
+assert.equal(response.result, input);
+vm.runInContext("registerTool({name:'bad',execute:function(){}})", context);
+assert.equal(context.__invalidRegistration, true);
+assert.deepEqual(JSON.parse(context.__pluginTools()), tools);
+console.log('Plugin registration and round trip passed');

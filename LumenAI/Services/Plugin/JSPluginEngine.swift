@@ -39,6 +39,7 @@ final class JSPluginEngine: @unchecked Sendable {
 
     let manifest: PluginManifest
     private(set) var tools: [PluginToolDef] = []
+    private(set) var hasInvalidRegistration = false
     private let storageFile: URL?
     private var storage: [String: String] = [:]
 
@@ -77,9 +78,12 @@ final class JSPluginEngine: @unchecked Sendable {
 
         let preamble = """
         var __tools = [];
+        var __invalidRegistration = false;
         function registerTool(def) {
           if (def && typeof def.name === 'string' && typeof def.run === 'function') {
             __tools.push({ name: def.name, description: typeof def.description === 'string' ? def.description : '', parameters: def.parameters || {}, run: def.run });
+          } else {
+            __invalidRegistration = true;
           }
         }
         function __pluginTools() { return JSON.stringify(__tools.map(function(t){
@@ -163,6 +167,7 @@ final class JSPluginEngine: @unchecked Sendable {
 
             ctx.evaluateScript(preamble)
             ctx.evaluateScript(jsSource)
+            self.hasInvalidRegistration = ctx.evaluateScript("__invalidRegistration")?.toBool() == true
             if let raw = ctx.evaluateScript("__pluginTools()")?.toString(),
                let data = raw.data(using: .utf8),
                let defs = try? JSONDecoder().decode([PluginToolDef].self, from: data) {

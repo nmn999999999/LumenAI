@@ -31,6 +31,7 @@ struct LumenAIActivityAttributes: ActivityAttributes {
         var pendingToolName: String?
         /// 本轮开始时间，用于在岛上显示"已经跑了多久"
         var startedAt: Date
+        var requestID: String? = nil
     }
 
     enum Phase: String, Codable, Hashable {
@@ -58,6 +59,7 @@ struct LumenAIActivityAttributes: ActivityAttributes {
     /// 放 attributes 而不是 ContentState，是因为它在整场活动里不会变，
     /// 放进会变的部分等于每次更新都白传一遍。
     var conversationTitle: String
+    var isDownload: Bool? = nil
 }
 
 extension LumenAIActivityAttributes.ContentState {

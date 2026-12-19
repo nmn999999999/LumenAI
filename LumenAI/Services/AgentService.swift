@@ -820,7 +820,7 @@ final class AgentService: ObservableObject {
                                 appendStep(.thinking, "\(call.name) 已在本会话内授权，直接执行")
                             } else {
                                 appendStep(.thinking, "等待用户授权 \(call.name)…")
-                                pushLiveActivityAwaitingApproval(toolName: call.name)
+                                pushLiveActivityAwaitingApproval(record)
                                 let decision: ApprovalDecision
                                 if let bridge {
                                     // 第一个参数是气泡 id（ChatView 当前忽略，仅透传 call）
@@ -1048,7 +1048,7 @@ final class AgentService: ObservableObject {
                         appendStep(.thinking, "\(call.name) 已在本会话内授权，直接执行")
                     } else {
                         appendStep(.thinking, "等待用户授权 \(call.name)…")
-                        pushLiveActivityAwaitingApproval(toolName: call.name)
+                        pushLiveActivityAwaitingApproval(record)
                         let decision: ApprovalDecision
                         if let bridge {
                             // 第一个参数是气泡 id（ChatView 当前忽略，仅透传 call）
@@ -1959,16 +1959,18 @@ final class AgentService: ObservableObject {
     /// 为什么不复用 `pushLiveActivity`：那一个是从步骤文案反推阶段的，而"等待授权"
     /// 还需要带上**工具名**（卡片上要显示"它想干什么"，用户才敢决定允不允许），
     /// 并且要出现按钮。靠解析文案字符串去拿这些信息太脆 —— 改一个字就静默失效。
-    private func pushLiveActivityAwaitingApproval(toolName: String) {
+    private func pushLiveActivityAwaitingApproval(_ record: ChatMessage.ToolCall) {
+        let toolName = record.name
+        let install = toolName == "create_plugin"
         LiveActivityManager.shared.update(.init(
-            title: "需要授权：\(toolName)",
+            title: install ? "检查插件权限与源码" : "需要授权：\(toolName)",
             phase: .awaitingApproval,
             step: liveIteration,
             totalSteps: nil,
-            detail: "点下面的按钮即可，不用切回 App",
+            detail: install ? "请回到应用确认安装" : "轻点卡片查看请求详情",
             progress: nil,
             pendingToolName: toolName,
-            startedAt: Date()),
+            startedAt: Date(), requestID: install ? nil : record.id),
             force: true,
             // 让灵动岛**自动展开**并提示。
             //
@@ -1977,7 +1979,7 @@ final class AgentService: ObservableObject {
             // 系统把它展开并震动提示，按钮自然就出现在眼前了。
             // 代价是有频率预算限制，所以只在"真的需要用户操作"时用，别的时候一律不用。
             alert: (title: "需要你的授权",
-                    body: "「\(toolName)」要执行了，点这里允许或拒绝"))
+                    body: install ? "请先查看插件源码和权限" : "请确认是否允许「\(toolName)」"))
     }
 
     private func appendStep(_ kind: Step.Kind, _ detail: String) {

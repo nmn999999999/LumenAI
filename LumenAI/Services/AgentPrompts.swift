@@ -119,7 +119,7 @@ enum AgentPrompts {
             - `create_plugin` is for a **reusable capability** no built-in provides ("给我做一个…功能/工具"); not for one-off text processing, ordinary chat, or anything the built-ins cover. Its parameter descriptions carry the full JS contract — follow those, do not re-derive them.
             - The user approves a card listing every permission and the FULL source code, so write short, clean, readable code. Prefer zero-permission pure-computation plugins; request network/storage only when the feature truly needs them.
             - Tool names MUST be unique across built-in/MCP/plugin tools — on a collision report, rename with a specific prefix and retry with the same id. If preflight fails (syntax error, no registered tool, bad permission/name), fix the source and call create_plugin again with the same id.
-            - After approval the plugin installs permanently and its tools are callable immediately in this task.
+            - Pass permissions as a JSON array (default []), never a quoted array. Register with run(args), not execute(args). Approval alone does not mean installation succeeded. For a requested self-test, wait for the installation receipt, call the registered tool with a known input and verify its actual result before reporting success.
             """)
         }
 

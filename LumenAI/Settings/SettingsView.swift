@@ -3,6 +3,7 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    @Environment(\.openPhoneGuide) private var openPhoneGuide
     @EnvironmentObject private var llmService: LLMService
     @EnvironmentObject private var chatStore: ChatStore
     @EnvironmentObject private var theme: LumenAIApp.ThemeObserver
@@ -126,17 +127,28 @@ struct SettingsView: View {
 
     var body: some View {
         let results = categories
+        let showsGuide = query.isEmpty || "手机指导 灵动岛 屏幕共享 操作帮助 录屏".contains(query)
         NavigationStack {
-            List(results) { group in
-                Section(t(group.id)) {
-                    ForEach(group.items) { item in
-                        NavigationLink(value: item.id) {
-                            LabeledContent {
-                                summary(item.id)
-                            } label: {
-                                Label(t(item.id.rawValue), systemImage: item.icon)
+            List {
+                if showsGuide {
+                    Section {
+                        Button(action: openPhoneGuide) {
+                            Label("手机指导", systemImage: "hand.tap")
+                                .frame(minHeight: 44)
+                        }
+                    }
+                }
+                ForEach(results) { group in
+                    Section(t(group.id)) {
+                        ForEach(group.items) { item in
+                            NavigationLink(value: item.id) {
+                                LabeledContent {
+                                    summary(item.id)
+                                } label: {
+                                    Label(t(item.id.rawValue), systemImage: item.icon)
+                                }
+                                .frame(minHeight: 44)
                             }
-                            .frame(minHeight: 34)
                         }
                     }
                 }
@@ -145,7 +157,7 @@ struct SettingsView: View {
             .navigationTitle(t("设置"))
             .searchable(text: $query, prompt: t("搜索设置"))
             .overlay {
-                if results.isEmpty { ContentUnavailableView.search(text: query) }
+                if results.isEmpty && !showsGuide { ContentUnavailableView.search(text: query) }
             }
             .navigationDestination(for: Topic.self) { topic in
                 ScrollView {
