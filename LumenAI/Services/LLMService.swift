@@ -173,25 +173,26 @@ final class LLMService: ObservableObject {
         settings: ModelSettings,
         images: [CGImage] = [],
         files: [ChatMessage.FileData] = [],
-        tools: [AgentToolDefinition] = []
+        tools: [AgentToolDefinition] = [],
+        fileContents: [UUID: String] = [:]
     ) -> AsyncThrowingStream<String, Error> {
         // 云端 Provider 模式（多 Provider）
         if hasCloudSelection, let provider = currentCloudProvider {
             return streamCloud(
                 provider: provider, model: currentCloudModel,
                 history: history, settings: settings, images: images, files: files,
-                tools: tools
+                tools: tools, fileContents: fileContents
             )
         }
 
         // 旧 API 模式
         if settings.apiEnabled, case .apiMode = state {
-            return streamChatAPI(history: history, settings: settings)
+            return streamChatAPI(history: history, settings: settings, fileContents: fileContents)
         }
 
         // 本地模式
         let engine = tryRequireEngine()
-        let msgs = toEngineMessages(history, settings: settings)
+        let msgs = toEngineMessages(history, settings: settings, fileContents: fileContents)
         return engine.stream(messages: msgs, settings: settings, images: images)
     }
 
@@ -203,9 +204,10 @@ final class LLMService: ObservableObject {
         settings: ModelSettings,
         images: [CGImage] = [],
         files: [ChatMessage.FileData] = [],
-        tools: [AgentToolDefinition] = []
+        tools: [AgentToolDefinition] = [],
+        fileContents: [UUID: String] = [:]
     ) -> AsyncThrowingStream<String, Error> {
-        let cloudMessages = makeCloudMessages(history, settings: settings, files: files)
+        let cloudMessages = makeCloudMessages(history, settings: settings, files: files, fileContents: fileContents)
         // 仅在 Agent 模式 + 用户真传了 tool 定义时启用 native flow(避免普通对话误注入)
         let effectiveTools: [AgentToolDefinition] = tools.isEmpty ? [] : tools
         return CloudChatClient.stream(
@@ -239,7 +241,8 @@ final class LLMService: ObservableObject {
     /// API 模式流式对话
     private func streamChatAPI(
         history: [ChatMessage],
-        settings: ModelSettings
+        settings: ModelSettings,
+        fileContents: [UUID: String]
     ) -> AsyncThrowingStream<String, Error> {
         let messages = history.map { msg -> [String: String] in
             var dict: [String: String] = [:]
@@ -249,7 +252,9 @@ final class LLMService: ObservableObject {
             case .system: dict["role"] = "system"
             case .tool: dict["role"] = "user"  // 工具结果作为用户消息
             }
-            dict["content"] = msg.content
+            dict["content"] = msg.role == .user
+                ? Self.contentWithFiles(msg, fileContents: fileContents)
+                : msg.content
             return dict
         }
         return APIService.shared.streamChat(messages: messages, settings: settings)
@@ -319,13 +324,19 @@ final class LLMService: ObservableObject {
     /// - 文本文件：内联全文（带文件名标记）
     /// - 非文本（PDF/图片/压缩包…）：模型读不了二进制，明确给出「已收到 + 工作区路径」，
     ///   而不是像 v0.3.72 那样静默丢弃 —— 静默丢弃会让用户以为"传了但模型装傻"。
-    static func fileAttachmentText(for m: ChatMessage) -> String {
+    static func readTextAttachment(_ file: ChatMessage.FileData) -> String? {
+        guard file.isTextPreviewable,
+              let data = try? Data(contentsOf: FileManagerService.shared.root.appendingPathComponent(file.path)) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func fileAttachmentText(for m: ChatMessage, fileContents: [UUID: String] = [:]) -> String {
         guard !m.files.isEmpty else { return "" }
         var parts: [String] = []
         for f in m.files {
-            if f.isTextPreviewable,
-               let data = try? Data(contentsOf: FileManagerService.shared.root.appendingPathComponent(f.path)),
-               let text = String(data: data, encoding: .utf8) {
+            if let text = fileContents[f.id] ?? readTextAttachment(f) {
                 parts.append("【文件: \(f.name)】\n\(text)")
             } else {
                 parts.append("【附件: \(f.name)】（\(f.mimeType)，\(ByteCountFormatter.string(fromByteCount: f.size, countStyle: .file))，"
@@ -335,12 +346,19 @@ final class LLMService: ObservableObject {
         return parts.joined(separator: "\n\n")
     }
 
+    private static func contentWithFiles(_ message: ChatMessage, fileContents: [UUID: String]) -> String {
+        [message.content, fileAttachmentText(for: message, fileContents: fileContents)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+    }
+
     private func tryRequireEngine() -> LLMEngine {
         if let engine { return engine }
         return EchoEngine()
     }
 
-    private func toEngineMessages(_ messages: [ChatMessage], settings: ModelSettings) -> [EngineMessage] {
+    private func toEngineMessages(_ messages: [ChatMessage], settings: ModelSettings,
+                                  fileContents: [UUID: String] = [:]) -> [EngineMessage] {
         var result: [EngineMessage] = []
         // 若消息里已含 system（例如 Agent 注入了工具说明），保留它，不再重复添加设置里的系统提示词
         let hasSystem = messages.contains { $0.role == .system }
@@ -352,13 +370,7 @@ final class LLMService: ObservableObject {
             case .user:
                 // v0.3.73：本地引擎原来完全忽略文件附件 —— 用户发的文件模型一个字都看不到。
                 // 与云端同一条路径：文本内联、非文本给工作区路径说明。
-                var content = m.content
-                let fileText = Self.fileAttachmentText(for: m)
-                if !fileText.isEmpty {
-                    if !content.isEmpty { content += "\n\n" }
-                    content += fileText
-                }
-                result.append(.init(role: .user, content: content))
+                result.append(.init(role: .user, content: Self.contentWithFiles(m, fileContents: fileContents)))
             case .assistant:
                 result.append(.init(role: .assistant, content: m.content))
             case .tool:
@@ -371,7 +383,8 @@ final class LLMService: ObservableObject {
     }
 
     /// 渲染为云端协议消息（含图片，供 OpenAI / Gemini / Claude）
-    func makeCloudMessages(_ messages: [ChatMessage], settings: ModelSettings, files: [ChatMessage.FileData] = []) -> [CloudMessage] {
+    func makeCloudMessages(_ messages: [ChatMessage], settings: ModelSettings,
+                           files: [ChatMessage.FileData] = [], fileContents: [UUID: String] = [:]) -> [CloudMessage] {
         var result: [CloudMessage] = []
         let hasSystem = messages.contains { $0.role == .system }
         if !hasSystem, !settings.systemPrompt.isEmpty {
@@ -381,14 +394,7 @@ final class LLMService: ObservableObject {
             switch m.role {
             case .user:
                 // user 消息 content 为空但有图片/文件：OpenAI/Gemini/Claude 都要求 content 字段存在
-                var content = m.content
-                // 文件附件：文本文件内联全文；非文本文件给出工作区路径说明
-                // （v0.3.73 前非文本文件被静默丢弃，用户以为"文件上传了但模型什么都不知道"）
-                let fileText = Self.fileAttachmentText(for: m)
-                if !fileText.isEmpty {
-                    if !content.isEmpty { content += "\n\n" }
-                    content += fileText
-                }
+                var content = Self.contentWithFiles(m, fileContents: fileContents)
                 if content.isEmpty && !m.images.isEmpty { content = "（附图片）" }
                 result.append(.init(role: .user, content: content, images: m.images))
             case .assistant:

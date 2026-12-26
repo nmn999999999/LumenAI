@@ -107,7 +107,9 @@ struct ChatView: View {
     /// 任务清单整页（工具栏入口）。见 toolbarContent 里那个 checklist 按钮的注释。
     @State private var showTaskList = false
     @State private var errorMessage: String?
-    @State private var isGenerating = false
+    private var isGenerating: Bool { generationTask != nil }
+    @State private var generationID: UUID?
+    @State private var explicitlyStoppedGenerationID: UUID?
     @State private var generationTask: Task<Void, Never>?
     @State private var showSearch = false
     /// 滚离消息底部时显示「回到最新」浮球（见 messageList 的 onScrollGeometryChange）。
@@ -155,7 +157,6 @@ struct ChatView: View {
     /// 第一次 beginIteration 创建新气泡，后续 iteration 复用同一 id → 内容连成一片；
     /// 这样多轮工具调用 / 思考 / 最终答案都看起来是同一条 assistant 消息,
     /// 视觉上不会"分裂"。run() 完成后清空。
-    @State private var currentAgentMessageID: UUID?
 
     /// 消息编辑 / 朗读状态 / 语音输入
     ///
@@ -166,6 +167,7 @@ struct ChatView: View {
     /// 现在只有设置里那一份持久化状态，按钮直接读写它。
     @State private var editingMessage: ChatMessage?
     @State private var editingContent = ""
+    @State private var editErrorMessage: String?
     @State private var showEditSheet = false
     @State private var speakingMessageID: UUID?
     @State private var voiceBaseText = ""
@@ -186,7 +188,8 @@ struct ChatView: View {
                         pending: $pendingApproval,
                         requestID: approvalCenter.requestID,
                         detail: approvalAlertDetail
-                    )
+                    ),
+                message: $errorMessage
             )
         }
     }
@@ -310,15 +313,15 @@ struct ChatView: View {
     }
 
     /// 错误提示 alert。
-    private func errorAlert<V: View>(_ content: V) -> some View {
+    private func errorAlert<V: View>(_ content: V, message: Binding<String?>) -> some View {
         content
             .alert("出错了", isPresented: .init(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
+                get: { message.wrappedValue != nil },
+                set: { if !$0 { message.wrappedValue = nil } }
             )) {
                 Button("好的", role: .cancel) {}
             } message: {
-                Text(errorMessage ?? "")
+                Text(message.wrappedValue ?? "")
             }
     }
 
@@ -379,8 +382,8 @@ struct ChatView: View {
                     ForEach(msgs) { message in
                         MessageBubble(
                             message: message,
-                            onRegenerate: message.role == .assistant ? { regenerate(from: message.id) } : nil,
-                            onEdit: message.role == .user ? { editMessage(message) } : nil,
+                            onRegenerate: !isGenerating && message.role == .assistant ? { regenerate(from: message.id) } : nil,
+                            onEdit: !isGenerating && message.role == .user ? { editMessage(message) } : nil,
                             onDelete: { deleteMessage(message) },
                             onSpeak: message.role == .assistant ? { speakMessage(message) } : nil,
                             isSpeaking: speakingMessageID == message.id
@@ -911,8 +914,39 @@ struct ChatView: View {
     }
 
     private func stopGeneration() {
-        generationTask?.cancel()
-        generationTask = nil
+        explicitlyStoppedGenerationID = generationID
+        cancelGeneration()
+    }
+
+    private func cancelGeneration() {
+        guard let generationTask else { return }
+        generationTask.cancel()
+        AgentApprovalCenter.shared.cancelIfWaiting()
+    }
+
+    private func runGeneration(
+        onExpire: (@MainActor () -> Void)? = nil,
+        operation: @escaping @MainActor () async -> Void
+    ) {
+        guard !isGenerating else { return }
+        let id = UUID()
+        generationID = id
+        BackgroundTaskKeeper.shared.begin(.generation) {
+            guard generationID == id else { return }
+            cancelGeneration()
+            onExpire?()
+        }
+        generationTask = Task { @MainActor in
+            defer {
+                if generationID == id {
+                    BackgroundTaskKeeper.shared.end(.generation)
+                    generationTask = nil
+                    generationID = nil
+                    explicitlyStoppedGenerationID = nil
+                }
+            }
+            await operation()
+        }
     }
 
     // MARK: - 语音输入（ASR）
@@ -1207,6 +1241,15 @@ struct ChatView: View {
         }
 
         let settings = SettingsStorage.shared.settings
+        let resolved = resolveEngine()
+        let useAgent = isAgentMode && canUseAgentMode
+        let resolvedFiles: [UUID: String]
+        if useAgent {
+            resolvedFiles = [:]
+        } else {
+            guard let contents = readChatFiles(fileAttachments) else { return }
+            resolvedFiles = contents
+        }
         let images = attachments
         let files = fileAttachments
         inputText = ""
@@ -1234,9 +1277,8 @@ struct ChatView: View {
             guard canUseAgentMode else {
                 isAgentMode = false
                 errorMessage = "当前模型不支持 Agent 模式（需云端或 ≥3B 本地模型），已按普通对话发送。"
-                // ⚠️ 必须传局部 files：fileAttachments 在上面已被清空（line ~966），
-                // 传它等于传 []，附件全部静默丢失（v0.3.72 的"文件无法上传"根因）。
-                startGeneration(history: Array(conv.messages), settings: effectiveSettings, images: images.compactMap { $0.cgImage }, files: files)
+                startGeneration(conversationID: conv.id, history: conv.messages, settings: effectiveSettings,
+                                images: images.compactMap { $0.cgImage }, resolved: resolved, fileContents: resolvedFiles)
                 return
             }
             // Agent 模式：人设提示词（助手/变量/人格）显式放入历史首条，
@@ -1245,41 +1287,20 @@ struct ChatView: View {
             if !effectiveSettings.systemPrompt.isEmpty {
                 agentHistory.insert(ChatMessage(role: .system, content: effectiveSettings.systemPrompt), at: 0)
             }
+            let conversationID = conv.id
             let history = agentHistory
-            isGenerating = true
-            // 申请后台保活：agent 任务可能跑几分钟，用户切出去是常态。
-            // 不申请的话进程被挂起、这一轮直接死掉，气泡永远停在「思考中…」且**没有任何报错**。
-            // 到期回调里主动取消 —— 体面地停，比被系统杀掉好得多（后者状态是"卡住"）。
-            // ⚠️ 两个编译错误都是这里犯的，记下来免得再犯：
-            //   1. `AgentService` **没有** `.shared` —— 它是 App 里 `@StateObject` 创建、
-            //      经 `environmentObject` 注入的，全局单例并不存在。用手上的 agentService 引用。
-            //   2. `generationTask` 是 `Task<Void, Never>`（**struct**，不是 class），
-            //      所以不能 `[weak generationTask]`。改用捕获 self 再读属性。
-            //      ChatView 是 struct，捕获的是那一刻的副本，而 agentService 是类引用，
-            //      副本里指向的还是同一个实例 —— 所以这句赋值确实会落到真实对象上。
-            BackgroundTaskKeeper.shared.begin(.generation) { [self] in
-                self.generationTask?.cancel()
-                self.agentService.interruptionNote =
+            runGeneration(onExpire: {
+                agentService.interruptionNote =
                     "切到后台的时间用尽，这一轮已暂停。回到 App 后重新发送即可继续。"
-            }
-            // ⚠️ 这里**不能**写 `[weak self]`：`ChatView` 是 struct 不是 class，
-            // weak 只对类生效（同一类错误我在这个文件里已经犯过一次 —— 给 Task 加 weak）。
-            // struct 的闭包捕获的是那一刻的副本，而副本里的 agentService / chatStore
-            // 都是类引用、指向同一实例，所以行为是对的。
-            // 代价是必须显式写 self.（逃逸闭包里的成员访问规则）。
-            generationTask = Task { [history, effectiveSettings] in
-                defer {
-                    self.isGenerating = false
-                    self.generationTask = nil
-                    BackgroundTaskKeeper.shared.end(.generation)
-                }
-                await self.performAgentTurn(history: history, settings: effectiveSettings, resuming: nil)
+            }) {
+                await performAgentTurn(conversationID: conversationID, history: history,
+                                       settings: effectiveSettings, resuming: nil)
             }
             return
         }
 
-        // 同上：局部 files（清空后的 fileAttachments 是 []，附件会被静默丢弃）
-        startGeneration(history: Array(conv.messages), settings: effectiveSettings, images: images.compactMap { $0.cgImage }, files: files)
+        startGeneration(conversationID: conv.id, history: conv.messages, settings: effectiveSettings,
+                        images: images.compactMap { $0.cgImage }, resolved: resolved, fileContents: resolvedFiles)
     }
 
     // MARK: - 断点续跑
@@ -1298,7 +1319,7 @@ struct ChatView: View {
     ///     在当前环境下根本跑不完的任务变成无限循环，每次都烧电、烧额度。
     ///     到上限时**必须明确告诉用户**，而不是默默放弃（默默放弃正是要根除的那类行为）。
     private func resumeInterruptedAgentRunIfNeeded() {
-        guard !isGenerating, generationTask == nil else { return }
+        guard !isGenerating else { return }
         guard let cp = AgentCheckpointStore.shared.load() else { return }
 
         guard cp.canAutoResume else {
@@ -1308,14 +1329,16 @@ struct ChatView: View {
             return
         }
 
+        guard chatStore.conversation(id: cp.conversationID) != nil else {
+            AgentCheckpointStore.shared.clear()
+            return
+        }
+
         // 切回那段对话：存档属于哪段对话就写回哪段，
         // 否则续跑的内容会跑到用户当前看的另一段对话里去（串味且极难察觉）。
         if chatStore.currentConversationID != cp.conversationID {
             chatStore.currentConversationID = cp.conversationID
         }
-        // 复用原气泡：续跑应该接在同一条 assistant 气泡里，看起来是"接着写"，
-        // 而不是新冒出一条"又回答了一次"。
-        currentAgentMessageID = cp.bubbleID
         isAgentMode = true
 
         let modelName = providerStore.hasCloudSelection ? providerStore.currentModel : (llmService.loadedModelName ?? "")
@@ -1337,17 +1360,9 @@ struct ChatView: View {
         // 否则上限永远到不了（每次都从 0 开始续）。
         AgentCheckpointStore.shared.save(resumed)
 
-        isGenerating = true
-        BackgroundTaskKeeper.shared.begin(.generation) { [self] in
-            self.generationTask?.cancel()
-        }
-        generationTask = Task { [resumed, settings] in
-            defer {
-                self.isGenerating = false
-                self.generationTask = nil
-                BackgroundTaskKeeper.shared.end(.generation)
-            }
-            await self.performAgentTurn(history: resumed.history, settings: settings, resuming: resumed)
+        runGeneration {
+            await performAgentTurn(conversationID: resumed.conversationID, history: resumed.history,
+                                   settings: settings, resuming: resumed)
         }
     }
 
@@ -1360,47 +1375,54 @@ struct ChatView: View {
     /// 如果续跑另写一条简化路径，那它就会缺掉审批（敏感工具静默被拒）
     /// 或缺掉回填（答案又被丢掉）—— 而这两件事恰恰都是我们已经踩过的坑。
     /// 所以宁可在首次发送那里多一层调用，也不让两条路分叉。
-    private func performAgentTurn(history: [ChatMessage],
+    private func performAgentTurn(conversationID: UUID, history: [ChatMessage],
                                   settings effectiveSettings: ModelSettings,
                                   resuming: AgentRunCheckpoint?) async {
         // 起一张灵动岛卡片。用户切出去之后**完全不知道 App 还在不在干活**，
         // 只能反复切回来看 —— 这张卡片解决的就是这件事。
         // 它不负责让任务活下去（那是 BackgroundTaskKeeper 与后台会话的事）。
+        guard !Task.isCancelled, var conversation = chatStore.conversation(id: conversationID) else { return }
+        let bubbleID: UUID
+        if let savedID = resuming?.bubbleID, conversation.messages.contains(where: { $0.id == savedID }) {
+            bubbleID = savedID
+        } else {
+            let message = ChatMessage(role: .assistant, content: "", isStreaming: true, isAgentRound: true)
+            bubbleID = message.id
+            conversation.messages.append(message)
+            chatStore.updateConversation(conversation)
+        }
+        defer { finalizeMessage(conversationID: conversationID, id: bubbleID) }
         let liveStartedAt = Date()
         LiveActivityManager.shared.start(
-            conversationTitle: chatStore.currentOrNew.title,
+            conversationTitle: conversation.title,
             state: .init(title: resuming == nil ? "正在处理你的请求" : "继续未完成的任务",
                          phase: .thinking, step: 0, totalSteps: nil,
                          detail: nil, progress: nil, startedAt: liveStartedAt))
 
         let bridge = AgentService.AgentDisplayBridge(
             beginIteration: {
-                // 复用气泡：如果当前 agent run() 已有 bubble,直接复用 id;
-                // 否则首次创建。这样多轮思考 + 工具调用 + 最终答案
-                // 都渲染在同一个 assistant 气泡内,不分裂成多个 9:30 卡。
-                if let existing = currentAgentMessageID {
-                    return existing
+                if var conv = chatStore.conversation(id: conversationID),
+                   let index = conv.messages.firstIndex(where: { $0.id == bubbleID }),
+                   !conv.messages[index].isStreaming {
+                    conv.messages[index].isStreaming = true
+                    chatStore.updateConversation(conv)
                 }
-                let m = ChatMessage(role: .assistant, content: "", isStreaming: true, isAgentRound: true)
-                var c = chatStore.currentOrNew
-                c.messages.append(m)
-                chatStore.upsert(c)
-                currentAgentMessageID = m.id
-                return m.id
+                return bubbleID
             },
             appendToken: { id, token in
-                appendAssistantToken(id: id, token: token)
+                appendAssistantToken(conversationID: conversationID, id: id, token: token)
             },
             attachToolCall: { id, call in
-                attachToolCallToMessage(id: id, call: call)
+                attachToolCallToMessage(conversationID: conversationID, id: id, call: call)
             },
             endIteration: { id in
-                finalizeMessage(id: id)
+                finalizeMessage(conversationID: conversationID, id: id)
             },
             requestApproval: { _, call in
                 // 阻塞等用户在 chat 里点「允许 / 本会话内总是允许 / 拒绝」。
                 // @MainActor self 才能写 @State。
-                await withCheckedContinuation { (cont: CheckedContinuation<ApprovalDecision, Never>) in
+                guard !Task.isCancelled else { return .deny }
+                return await withCheckedContinuation { (cont: CheckedContinuation<ApprovalDecision, Never>) in
                     // 交给中心持有：灵动岛的按钮是**另一个进程**渲染、由系统拉起 App 执行的，
                     // 它拿不到这个视图的 @State，只能通过中心找到这个等待中的请求。
                     // create_plugin 要展示完整源码与权限 → 走 App 根层的专用安装卡片
@@ -1411,7 +1433,6 @@ struct ChatView: View {
                 }
             }
         )
-        let bubbleId = currentAgentMessageID  // 备份气泡 id,run() 之后会用
         let result = await agentService.run(
             history: history,
             settings: effectiveSettings,
@@ -1424,17 +1445,18 @@ struct ChatView: View {
             llm: llmService,
             bridge: bridge,
             // 断点存档要用：没有这两个 id，续跑时不知道该把内容写回哪条对话的哪条气泡
-            conversationID: chatStore.currentOrNew.id,
-            bubbleID: bubbleId,
+            conversationID: conversationID,
+            bubbleID: bubbleID,
             resuming: resuming,
             // 优化开关由设置页「Agent 智能体」卡片驱动（reasoning 控制 / 工具路由 /
             // 结果压缩 / 历史压缩 / 思考预算）。不用 `.optimized` 是因为那条路绕过了
             // 用户设置 —— 一个"关掉"的开关在 run() 里会被默认值重新打开。
             optimizations: .from(settings: effectiveSettings)
         )
-        // run() 退出后清空共享气泡 id,下次发送/agent 时重新创建
-        currentAgentMessageID = nil
-
+        let wasStopped = explicitlyStoppedGenerationID != nil && explicitlyStoppedGenerationID == generationID
+        if wasStopped {
+            AgentCheckpointStore.shared.clear()
+        }
         // 保证 run() 返回的最终答案**一定能被用户看到**。
         //
         // 这里原来的判据是「剥离 think 之后 bubble 里还有没有可见文本」，为空才回填。
@@ -1443,9 +1465,9 @@ struct ChatView: View {
         // 可那段 JSON 在气泡里会被 `cleanDisplayText` 清掉，用户在界面上什么也看不到。
         // 结果就是模型**确实**产出了收尾文字，却被这段判据静默丢弃。
         // 这和"宣布任务完成、实际没有产物"是同一个病。
-        if !result.content.isEmpty, let bubbleId {
-            var conv = chatStore.currentOrNew
-            if let idx = conv.messages.firstIndex(where: { $0.id == bubbleId }) {
+        flushAgentTokenBuffer(conversationID: conversationID, id: bubbleID)
+        if !result.content.isEmpty, var conv = chatStore.conversation(id: conversationID) {
+            if let idx = conv.messages.firstIndex(where: { $0.id == bubbleID }) {
                 let raw = conv.messages[idx].content
                 let stripped = AgentService.stripThinkTags(raw)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1456,14 +1478,14 @@ struct ChatView: View {
                 let answer = result.content.trimmingCharacters(in: .whitespacesAndNewlines)
                 if visible.isEmpty || !visible.contains(answer) {
                     conv.messages[idx].content = raw + "\n\n" + result.content
-                    chatStore.upsert(conv)
+                    chatStore.updateConversation(conv)
                 }
             }
         }
 
         if !Task.isCancelled {
-            maybeAutoTitle()
-            maybeAutoExtractMemory()
+            maybeAutoTitle(conversationID: conversationID)
+            maybeAutoExtractMemory(conversationID: conversationID)
         }
 
         // 收卡片。三种收尾状态**必须区分**，因为对用户含义完全不同：
@@ -1474,11 +1496,11 @@ struct ChatView: View {
         //   · 真出错 → 已中断
         let phase: LumenAIActivityAttributes.Phase = Task.isCancelled ? .paused : .done
         let title: String = Task.isCancelled
-            ? "已暂停，回到 App 会自动继续"
+            ? (wasStopped ? "已停止" : "已暂停，回到 App 会自动继续")
             : (result.content.isEmpty ? "已完成" : String(result.content.prefix(60)))
         LiveActivityManager.shared.end(state: .init(
             title: title, phase: phase, step: 0, totalSteps: nil,
-            detail: Task.isCancelled ? "回到 App 后自动继续" : nil,
+            detail: Task.isCancelled && !wasStopped ? "回到 App 后自动继续" : nil,
             progress: nil, startedAt: liveStartedAt))
         // 兜底：别把一个"永远等不到答复"的授权请求留在中心里，
         // 那会让下一次授权直接卡死（park 时会把旧的按拒绝收掉，但更干净的是这里主动收）。
@@ -1544,40 +1566,56 @@ struct ChatView: View {
         return effective
     }
 
-    /// 核心生成流程：创建 assistant 气泡并流式渲染（云 / 本地自动路由）
-    private func startGeneration(history: [ChatMessage], settings: ModelSettings, images: [CGImage], files: [ChatMessage.FileData] = []) {
-        isGenerating = true
-        // 见上面 agent 那处的说明：切后台要能多活一会儿，到期则主动收尾。
-        BackgroundTaskKeeper.shared.begin(.generation) { [self] in
-            self.generationTask?.cancel()
+    private func readChatFiles(_ files: [ChatMessage.FileData], error: Binding<String?>? = nil) -> [UUID: String]? {
+        var contents: [UUID: String] = [:]
+        var unreadable: [String] = []
+        for file in files {
+            if let text = LLMService.readTextAttachment(file) {
+                contents[file.id] = text
+            } else {
+                unreadable.append(file.name)
+            }
         }
-        generationTask = Task {
-            defer {
-                isGenerating = false
-                generationTask = nil
-                BackgroundTaskKeeper.shared.end(.generation)
+        guard unreadable.isEmpty else {
+            (error ?? $errorMessage).wrappedValue = "普通聊天无法读取这些附件：\(unreadable.joined(separator: "、"))。请移除附件或转换为 UTF-8 文本后重试。"
+            return nil
+        }
+        return contents
+    }
+
+    private func startGeneration(
+        conversationID: UUID,
+        history: [ChatMessage],
+        settings: ModelSettings,
+        images: [CGImage],
+        resolved: (provider: ChatProvider?, model: String, temp: Double?),
+        fileContents: [UUID: String],
+        replacing replyID: UUID? = nil
+    ) {
+        runGeneration {
+            guard !Task.isCancelled, var conv = chatStore.conversation(id: conversationID) else { return }
+            let assistantID: UUID
+            if let replyID {
+                assistantID = replyID
+            } else {
+                let assistant = ChatMessage(role: .assistant, content: "", isStreaming: true)
+                conv.messages.append(assistant)
+                chatStore.updateConversation(conv)
+                assistantID = assistant.id
             }
 
-            let assistantMsg = ChatMessage(role: .assistant, content: "", isStreaming: true)
-            var conv = chatStore.currentOrNew
-            conv.messages.append(assistantMsg)
-            chatStore.upsert(conv)
-
-            let resolved = resolveEngine()
             var full = ""
             var lastFlush = Date.distantPast
             let genStart = Date()
 
             do {
-                let stream: AsyncThrowingStream<String, Error>
-
-                // 联网搜索结果注入（云/本地通用，Web Search）
                 let lastUser = history.last(where: { $0.role == .user })?.content ?? ""
                 let searchCtx = await webSearchContext(query: lastUser, settings: settings)
+                try Task.checkCancellation()
 
+                let stream: AsyncThrowingStream<String, Error>
                 if let provider = resolved.provider, !resolved.model.isEmpty {
-                    // 云端
-                    var cloudMessages = llmService.makeCloudMessages(history, settings: settings, files: files)
+                    var cloudMessages = llmService.makeCloudMessages(history, settings: settings, fileContents: fileContents)
                     if let ctx = searchCtx {
                         cloudMessages.insert(CloudMessage(role: .system, content: ctx), at: 0)
                     }
@@ -1589,52 +1627,56 @@ struct ChatView: View {
                         maxTokens: settings.apiMaxTokens
                     )
                 } else {
-                    // 本地引擎（或旧 API 模式）
                     var localHistory = history
                     if let ctx = searchCtx {
                         localHistory.insert(ChatMessage(role: .system, content: ctx), at: 0)
                     }
-                    stream = llmService.streamChat(history: localHistory, settings: settings, images: images, files: files)
+                    stream = llmService.streamChat(history: localHistory, settings: settings,
+                                                   images: images, fileContents: fileContents)
                 }
 
                 for try await token in stream {
+                    try Task.checkCancellation()
                     full += token
-                    // 按时间节流刷新 UI（~80ms），避免高速 token 流频繁触发全量重渲染
                     let now = Date()
-                    if now.timeIntervalSince(lastFlush) >= 0.08 {
-                        updateAssistant(id: assistantMsg.id, content: full)
+                    if replyID == nil, now.timeIntervalSince(lastFlush) >= 0.08 {
+                        updateAssistant(conversationID: conversationID, id: assistantID, content: full)
                         lastFlush = now
                     }
                 }
-                // 生成速度反馈（Metal/CPU 加速效果可见）
+                try Task.checkCancellation()
                 let elapsed = Date().timeIntervalSince(genStart)
                 let approxTokens = Int(Double(full.count) * 0.6)
                 let speedText: String? = (elapsed >= 0.5 && approxTokens > 0)
                     ? String(format: "⚡ %.1f tok/s", Double(approxTokens) / elapsed)
                     : nil
-                updateAssistant(id: assistantMsg.id, content: full, streaming: false, speedText: speedText)
-            } catch {
-                if full.isEmpty {
-                    full = "⚠️ \(error.localizedDescription)"
+                if replyID == nil || !full.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updateAssistant(conversationID: conversationID, id: assistantID, content: full,
+                                    streaming: false, speedText: speedText)
+                } else {
+                    errorMessage = "模型未返回回复，已保留原回复。"
                 }
-                updateAssistant(id: assistantMsg.id, content: full, streaming: false)
+            } catch {
+                if replyID == nil {
+                    let content = full.isEmpty && !Task.isCancelled ? "⚠️ \(error.localizedDescription)" : full
+                    updateAssistant(conversationID: conversationID, id: assistantID, content: content, streaming: false)
+                }
                 if !Task.isCancelled {
                     errorMessage = error.localizedDescription
                 }
             }
-            // 生成结束后为新对话自动生成标题（不抢引擎，失败静默；用户取消则不触发）
-            if !Task.isCancelled {
-                maybeAutoTitle()
-                maybeAutoExtractMemory()
+            if !Task.isCancelled, replyID == nil {
+                maybeAutoTitle(conversationID: conversationID)
+                maybeAutoExtractMemory(conversationID: conversationID)
             }
         }
     }
 
     // MARK: - AI 自动标题
 
-    private func maybeAutoTitle() {
+    private func maybeAutoTitle(conversationID: UUID) {
         guard titleTask == nil else { return }
-        let conv = chatStore.currentOrNew
+        guard let conv = chatStore.conversation(id: conversationID) else { return }
         guard conv.messages.count >= 3, canChat else { return }
 
         // 标题是否值得 AI 优化：仍是默认「新对话」，或仍是第一条用户消息的
@@ -1665,7 +1707,7 @@ struct ChatView: View {
                 // 期间用户没手动改名（仍为默认/前缀标题）才回写 AI 标题
                 if var c = chatStore.conversation(id: conv.id), c.title == "新对话" || c.title == prefixTitle {
                     c.title = cleaned
-                    chatStore.upsert(c)
+                    chatStore.updateConversation(c)
                 }
             } catch {
                 // 失败静默，不打扰用户
@@ -1675,10 +1717,10 @@ struct ChatView: View {
 
     /// 对话结束后自动提炼长期记忆（按设置开关；防并发重入）。
     /// 与自动标题同理：低优先级后台 pipeline，失败静默不打扰用户。
-    private func maybeAutoExtractMemory() {
+    private func maybeAutoExtractMemory(conversationID: UUID) {
         guard memoryExtractTask == nil else { return }
         guard SettingsStorage.shared.settings.autoExtractMemory else { return }
-        let conv = chatStore.currentOrNew
+        guard let conv = chatStore.conversation(id: conversationID) else { return }
         let userCount = conv.messages.filter { $0.role == .user }.count
         // 阈值 2 而不是 3：两轮对话就足够提炼出"用户是谁/在乎什么"，而记忆的价值全在
         // **早** —— 第三轮才记，用户前两轮暴露的偏好已经漏掉了；且现在有了 `memory` 工具，
@@ -1735,65 +1777,68 @@ struct ChatView: View {
 
     /// 原位更新流式 assistant 消息（批量更新减少触发频率）。
     private func updateAssistant(
+        conversationID: UUID,
         id: UUID,
         content: String,
-        toolCalls: [ChatMessage.ToolCall] = [],
         streaming: Bool = true,
         speedText: String? = nil
     ) {
-        var conv = chatStore.currentOrNew
-        guard let idx = conv.messages.firstIndex(where: { $0.id == id }) else { return }
-        conv.messages[idx].content = content
-        conv.messages[idx].toolCalls = toolCalls
-        conv.messages[idx].isStreaming = streaming
-        if speedText != nil {
-            conv.messages[idx].speedText = speedText
-        }
-        chatStore.upsert(conv)
+        guard var conv = chatStore.conversation(id: conversationID),
+              let index = conv.messages.firstIndex(where: { $0.id == id }) else { return }
+        conv.messages[index].content = content
+        conv.messages[index].isStreaming = streaming
+        conv.messages[index].speedText = speedText
+        conv.messages[index].toolCalls = []
+        conv.messages[index].images = []
+        conv.messages[index].isAgentRound = false
+        chatStore.updateConversation(conv)
     }
 
     // MARK: - 消息操作（重新生成 / 编辑 / 删除 / 朗读）
 
     private func regenerate(from assistantID: UUID) {
-        var conv = chatStore.currentOrNew
-        guard let idx = conv.messages.firstIndex(where: { $0.id == assistantID }) else { return }
-        guard let userMsg = conv.messages[..<idx].last(where: { $0.role == .user }) else { return }
-
-        conv.messages.removeSubrange(idx...)
-        chatStore.upsert(conv)
+        guard !isGenerating, canChat, let conv = chatStore.current,
+              let idx = conv.messages.firstIndex(where: { $0.id == assistantID && $0.role == .assistant }),
+              let userMsg = conv.messages[..<idx].last(where: { $0.role == .user }),
+              let fileContents = readChatFiles(userMsg.files) else { return }
 
         let settings = SettingsStorage.shared.settings
         let modelName = providerStore.hasCloudSelection ? providerStore.currentModel : (llmService.loadedModelName ?? "")
         let providerName = providerStore.currentProvider?.name ?? ""
         let effective = effectiveSettings(from: settings, modelName: modelName, providerName: providerName)
 
-        startGeneration(history: Array(conv.messages), settings: effective, images: userMsg.images.compactMap { $0.cgImage }, files: [])
+        startGeneration(conversationID: conv.id, history: Array(conv.messages[..<idx]), settings: effective,
+                        images: userMsg.images.compactMap { $0.cgImage }, resolved: resolveEngine(),
+                        fileContents: fileContents, replacing: assistantID)
     }
 
     private func editMessage(_ message: ChatMessage) {
+        guard !isGenerating else { return }
         editingMessage = message
         editingContent = message.content
+        editErrorMessage = nil
         showEditSheet = true
     }
 
     private func saveEditedMessage() {
-        guard let msg = editingMessage else { return }
-        var conv = chatStore.currentOrNew
-        guard let idx = conv.messages.firstIndex(where: { $0.id == msg.id }) else { return }
+        guard !isGenerating, let msg = editingMessage, var conv = chatStore.current,
+              let idx = conv.messages.firstIndex(where: { $0.id == msg.id }),
+              let fileContents = readChatFiles(conv.messages[idx].files, error: $editErrorMessage) else { return }
 
         conv.messages[idx].content = editingContent
-        // 删除该消息之后的所有内容，再从编辑点重新生成
         if idx + 1 < conv.messages.count {
             conv.messages.removeSubrange((idx + 1)...)
         }
-        chatStore.upsert(conv)
+        chatStore.updateConversation(conv)
+        showEditSheet = false
 
         let settings = SettingsStorage.shared.settings
         let modelName = providerStore.hasCloudSelection ? providerStore.currentModel : (llmService.loadedModelName ?? "")
         let providerName = providerStore.currentProvider?.name ?? ""
         let effective = effectiveSettings(from: settings, modelName: modelName, providerName: providerName)
 
-        startGeneration(history: Array(conv.messages), settings: effective, images: msg.images.compactMap { $0.cgImage }, files: [])
+        startGeneration(conversationID: conv.id, history: conv.messages, settings: effective,
+                        images: msg.images.compactMap { $0.cgImage }, resolved: resolveEngine(), fileContents: fileContents)
     }
 
     private func deleteMessage(_ message: ChatMessage) {
@@ -1831,7 +1876,7 @@ struct ChatView: View {
     }
 
     private var editMessageSheet: some View {
-        NavigationStack {
+        errorAlert(NavigationStack {
             VStack {
                 TextEditor(text: $editingContent)
                     .padding(8)
@@ -1846,13 +1891,11 @@ struct ChatView: View {
                     Button(t("取消")) { showEditSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(t("保存")) {
-                        showEditSheet = false
-                        saveEditedMessage()
-                    }
+                    Button(t("保存"), action: saveEditedMessage)
+                    .disabled(isGenerating)
                 }
             }
-        }
+        }, message: $editErrorMessage)
     }
 
     // MARK: - Agent 流式辅助（逐轮气泡）
@@ -1862,23 +1905,23 @@ struct ChatView: View {
     ///
     /// ⚠️ 缓冲区**必须**是引用类型（见 `tokenBuffer` 的注释）：换成 `@State` 字典的话，
     /// 这一行 `+= token` 每个 token 都会让整个 ChatView 重建一次，节流就白做了。
-    private func appendAssistantToken(id: UUID, token: String) {
+    private func appendAssistantToken(conversationID: UUID, id: UUID, token: String) {
         tokenBuffer.text[id, default: ""] += token
         let now = Date()
         guard now.timeIntervalSince(tokenBuffer.lastFlush) >= 0.08 else { return }
         // 时间戳也放在盒子里而不是 @State：它同样每次 flush 都被写，
         // 写在 @State 上等于每秒又白白触发 12.5 次全页重建。
         tokenBuffer.lastFlush = now
-        flushAgentTokenBuffer(id: id)
+        flushAgentTokenBuffer(conversationID: conversationID, id: id)
     }
 
     /// 把指定气泡缓冲区里的 token 一次性追加到消息内容。
-    private func flushAgentTokenBuffer(id: UUID) {
+    private func flushAgentTokenBuffer(conversationID: UUID, id: UUID) {
         guard let buffered = tokenBuffer.text.removeValue(forKey: id), !buffered.isEmpty else { return }
-        var conv = chatStore.currentOrNew
+        guard var conv = chatStore.conversation(id: conversationID) else { return }
         guard let idx = conv.messages.firstIndex(where: { $0.id == id }) else { return }
         conv.messages[idx].content += buffered
-        chatStore.upsert(conv)
+        chatStore.updateConversation(conv)
     }
 
     /// 格式化工具参数 JSON 用于弹窗展示：缩进排版，截断到 300 字。
@@ -1894,8 +1937,8 @@ struct ChatView: View {
 
     /// 把解析出的工具调用挂到指定气泡（气泡内以可展开 chip 展示参数与结果）。
     /// 同 record.id 二次调用为「覆盖更新」（状态机变更）：避免 .running → .complete 出现两份。
-    private func attachToolCallToMessage(id: UUID, call: ChatMessage.ToolCall) {
-        var conv = chatStore.currentOrNew
+    private func attachToolCallToMessage(conversationID: UUID, id: UUID, call: ChatMessage.ToolCall) {
+        guard var conv = chatStore.conversation(id: conversationID) else { return }
         guard let idx = conv.messages.firstIndex(where: { $0.id == id }) else { return }
         var calls = conv.messages[idx].toolCalls
         if let existing = calls.firstIndex(where: { $0.id == call.id }) {
@@ -1904,17 +1947,17 @@ struct ChatView: View {
             calls.append(call)
         }
         conv.messages[idx].toolCalls = calls
-        chatStore.upsert(conv)
+        chatStore.updateConversation(conv)
     }
 
     /// 结束指定气泡的流式状态（isStreaming = false），使其可被落盘与正常渲染。
-    private func finalizeMessage(id: UUID) {
+    private func finalizeMessage(conversationID: UUID, id: UUID) {
         // 先刷出缓冲区中尚未上屏的 token，再结束流式
-        flushAgentTokenBuffer(id: id)
-        var conv = chatStore.currentOrNew
+        flushAgentTokenBuffer(conversationID: conversationID, id: id)
+        guard var conv = chatStore.conversation(id: conversationID) else { return }
         guard let idx = conv.messages.firstIndex(where: { $0.id == id }) else { return }
         conv.messages[idx].isStreaming = false
-        chatStore.upsert(conv)
+        chatStore.updateConversation(conv)
     }
 
     private func loadAttachments(_ items: [PhotosPickerItem]) async {
@@ -1990,6 +2033,7 @@ struct ChatView: View {
     /// 处理 `/draw <描述>`：用当前已配置生图模型的云端 Provider 生成图片，
     /// 生成的图片作为 assistant 消息插入对话并展示。
     private func runDraw(prompt: String) {
+        guard !isGenerating else { return }
         let drawProvider: ChatProvider? = {
             // 优先当前选中的 Provider；若无则回退到第一个「已配生图模型」的 OpenAI/兼容 Provider
             if let cur = providerStore.currentProvider, CloudImageClient.canGenerate(on: cur) {
@@ -2015,40 +2059,31 @@ struct ChatView: View {
         conv.modelName = "\(provider.name) · 生图"
         chatStore.upsert(conv)
 
-        isGenerating = true
-        // 云端生图是纯网络等待，切后台被挂起就会白等一场；同样申请保活。
-        BackgroundTaskKeeper.shared.begin(.generation) { [self] in
-            self.generationTask?.cancel()
-        }
-        generationTask = Task {
-            defer {
-                isGenerating = false
-                generationTask = nil
-                BackgroundTaskKeeper.shared.end(.generation)
-            }
+        let conversationID = conv.id
+        runGeneration {
+            guard !Task.isCancelled, var c = chatStore.conversation(id: conversationID) else { return }
             let placeholder = ChatMessage(role: .assistant, content: "🎨 正在生成图片…", isStreaming: true)
-            var c = chatStore.currentOrNew
             c.messages.append(placeholder)
-            chatStore.upsert(c)
+            chatStore.updateConversation(c)
 
             do {
                 let imageData = try await CloudImageClient.generate(provider: provider, prompt: prompt)
                 try Task.checkCancellation()
                 // 把返回图片压成 JPEG 存进气泡（避免 PNG 过大占用存档空间）
                 let stored = Self.imageDataAsJPEG(imageData)
-                var m = chatStore.currentOrNew
-                if let idx = m.messages.firstIndex(where: { $0.id == placeholder.id }) {
+                if var m = chatStore.conversation(id: conversationID),
+                   let idx = m.messages.firstIndex(where: { $0.id == placeholder.id }) {
                     m.messages[idx].content = "🖼️ \(prompt)"
                     m.messages[idx].images = [stored]
                     m.messages[idx].isStreaming = false
-                    chatStore.upsert(m)
+                    chatStore.updateConversation(m)
                 }
             } catch {
-                var m = chatStore.currentOrNew
-                if let idx = m.messages.firstIndex(where: { $0.id == placeholder.id }) {
+                if var m = chatStore.conversation(id: conversationID),
+                   let idx = m.messages.firstIndex(where: { $0.id == placeholder.id }) {
                     m.messages[idx].content = "⚠️ \(error.localizedDescription)"
                     m.messages[idx].isStreaming = false
-                    chatStore.upsert(m)
+                    chatStore.updateConversation(m)
                 }
                 if !Task.isCancelled {
                     errorMessage = error.localizedDescription

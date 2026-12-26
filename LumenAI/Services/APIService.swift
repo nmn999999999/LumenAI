@@ -28,14 +28,15 @@ final class APIService: ObservableObject {
     ) -> AsyncThrowingStream<String, Error> {
         let capturedSettings = settings
         return AsyncThrowingStream { continuation in
-            Task { @MainActor in
-                let service = await APIService.shared
+            let producer = Task { @MainActor in
+                let service = APIService.shared
                 await service.performStreamChat(
                     messages: messages,
                     settings: capturedSettings,
                     continuation: continuation
                 )
             }
+            continuation.onTermination = { @Sendable _ in producer.cancel() }
         }
     }
     
