@@ -167,6 +167,7 @@ struct ChatView: View {
     /// 现在只有设置里那一份持久化状态，按钮直接读写它。
     @State private var editingMessage: ChatMessage?
     @State private var editingContent = ""
+    @State private var editErrorMessage: String?
     @State private var showEditSheet = false
     @State private var speakingMessageID: UUID?
     @State private var voiceBaseText = ""
@@ -187,7 +188,8 @@ struct ChatView: View {
                         pending: $pendingApproval,
                         requestID: approvalCenter.requestID,
                         detail: approvalAlertDetail
-                    )
+                    ),
+                message: $errorMessage
             )
         }
     }
@@ -311,15 +313,15 @@ struct ChatView: View {
     }
 
     /// 错误提示 alert。
-    private func errorAlert<V: View>(_ content: V) -> some View {
+    private func errorAlert<V: View>(_ content: V, message: Binding<String?>) -> some View {
         content
             .alert("出错了", isPresented: .init(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
+                get: { message.wrappedValue != nil },
+                set: { if !$0 { message.wrappedValue = nil } }
             )) {
                 Button("好的", role: .cancel) {}
             } message: {
-                Text(errorMessage ?? "")
+                Text(message.wrappedValue ?? "")
             }
     }
 
@@ -1564,7 +1566,7 @@ struct ChatView: View {
         return effective
     }
 
-    private func readChatFiles(_ files: [ChatMessage.FileData]) -> [UUID: String]? {
+    private func readChatFiles(_ files: [ChatMessage.FileData], error: Binding<String?>? = nil) -> [UUID: String]? {
         var contents: [UUID: String] = [:]
         var unreadable: [String] = []
         for file in files {
@@ -1575,7 +1577,7 @@ struct ChatView: View {
             }
         }
         guard unreadable.isEmpty else {
-            errorMessage = "普通聊天无法读取这些附件：\(unreadable.joined(separator: "、"))。请移除附件或转换为 UTF-8 文本后重试。"
+            (error ?? $errorMessage).wrappedValue = "普通聊天无法读取这些附件：\(unreadable.joined(separator: "、"))。请移除附件或转换为 UTF-8 文本后重试。"
             return nil
         }
         return contents
@@ -1814,19 +1816,21 @@ struct ChatView: View {
         guard !isGenerating else { return }
         editingMessage = message
         editingContent = message.content
+        editErrorMessage = nil
         showEditSheet = true
     }
 
     private func saveEditedMessage() {
         guard !isGenerating, let msg = editingMessage, var conv = chatStore.current,
               let idx = conv.messages.firstIndex(where: { $0.id == msg.id }),
-              let fileContents = readChatFiles(conv.messages[idx].files) else { return }
+              let fileContents = readChatFiles(conv.messages[idx].files, error: $editErrorMessage) else { return }
 
         conv.messages[idx].content = editingContent
         if idx + 1 < conv.messages.count {
             conv.messages.removeSubrange((idx + 1)...)
         }
         chatStore.updateConversation(conv)
+        showEditSheet = false
 
         let settings = SettingsStorage.shared.settings
         let modelName = providerStore.hasCloudSelection ? providerStore.currentModel : (llmService.loadedModelName ?? "")
@@ -1872,7 +1876,7 @@ struct ChatView: View {
     }
 
     private var editMessageSheet: some View {
-        NavigationStack {
+        errorAlert(NavigationStack {
             VStack {
                 TextEditor(text: $editingContent)
                     .padding(8)
@@ -1887,14 +1891,11 @@ struct ChatView: View {
                     Button(t("取消")) { showEditSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(t("保存")) {
-                        showEditSheet = false
-                        saveEditedMessage()
-                    }
+                    Button(t("保存"), action: saveEditedMessage)
                     .disabled(isGenerating)
                 }
             }
-        }
+        }, message: $editErrorMessage)
     }
 
     // MARK: - Agent 流式辅助（逐轮气泡）
