@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 @MainActor
@@ -14,14 +15,15 @@ final class ChatStore: ObservableObject {
     /// id → 数组下标 的索引：会话多时让 conversation(id:)/current 从 O(n) 降到 O(1)
     private var indexByID: [UUID: Int] = [:]
 
-    private let saveURL: URL
     private var saveTask: Task<Void, Never>?
-    private var lastSaveData: Data?
+    private let archive: ChatArchive
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        saveURL = docs.appendingPathComponent("conversations.json")
-        load()
+        let saveURL = docs.appendingPathComponent("conversations.json")
+        let savedData = try? Data(contentsOf: saveURL)
+        archive = ChatArchive(url: saveURL, savedData: savedData)
+        load(data: savedData)
         if conversations.isEmpty {
             let conv = Conversation()
             conversations.append(conv)
@@ -81,6 +83,12 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Updates an existing conversation without selecting it or restoring a deleted one.
+    func updateConversation(_ conversation: Conversation) {
+        guard let index = indexByID[conversation.id] else { return }
+        conversations[index] = conversation
+    }
+
     func createNew() -> Conversation {
         let conv = Conversation()
         conversations.insert(conv, at: 0)
@@ -125,14 +133,6 @@ final class ChatStore: ObservableObject {
     // MARK: - 持久化
 
     private func scheduleSave() {
-        // 检查当前正在生成的对话（或最近被修改的）的最新消息是否在流式输出。
-        // 之前用 `conversations.last` 是错的——`conversations.last` 是最旧对话，
-        // 新对话通过 `insert(_:at:0)` 插到开头。结果：用户当前对话在流式时，
-        // 500ms 内所有 token 更新全部被跳过，重启即丢失生成内容。
-        if let target = conversations.first(where: { $0.id == currentConversationID }) ?? conversations.first,
-           target.messages.last?.isStreaming == true {
-            return
-        }
         saveTask?.cancel()
         saveTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -146,26 +146,15 @@ final class ChatStore: ObservableObject {
     func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        persist()
+        archive.flush(conversations)
     }
 
     private func persist() {
-        let snapshot = conversations
-        let url = saveURL
-        let lastData = lastSaveData
-        Task.detached(priority: .utility) {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-            guard let data = try? encoder.encode(snapshot) else { return }
-            if data == lastData { return }
-            try? data.write(to: url, options: .atomic)
-        }
+        archive.enqueue(conversations)
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: saveURL) else { return }
-        lastSaveData = data
+    private func load(data: Data?) {
+        guard let data else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let decoded = (try? decoder.decode([Conversation].self, from: data)) ?? []
@@ -254,5 +243,39 @@ final class ChatStore: ObservableObject {
         }
         
         return results.sorted { $0.timestamp > $1.timestamp }
+    }
+}
+
+/// Submissions arrive in main-actor order. Only the serial queue accesses the last written data.
+final class ChatArchive: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.lumenai.chat-archive", qos: .utility)
+    private let url: URL
+    private var lastWrittenData: Data?
+
+    init(url: URL, savedData: Data?) {
+        self.url = url
+        lastWrittenData = savedData
+    }
+
+    func enqueue(_ snapshot: [Conversation]) {
+        queue.async { self.write(snapshot) }
+    }
+
+    func flush(_ snapshot: [Conversation]) {
+        queue.sync { write(snapshot) }
+    }
+
+    private func write(_ snapshot: [Conversation]) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        do {
+            let data = try encoder.encode(snapshot)
+            guard data != lastWrittenData else { return }
+            try data.write(to: url, options: .atomic)
+            lastWrittenData = data
+        } catch {
+            NSLog("Failed to save conversation archive: %@", error.localizedDescription)
+        }
     }
 }

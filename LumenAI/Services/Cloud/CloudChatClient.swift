@@ -71,7 +71,7 @@ enum CloudChatClient {
         AsyncThrowingStream { continuation in
             // 在 MainActor 上完成 Key 轮换，网络请求在后台线程执行
             let key = ProviderStore.shared.nextKey(for: provider)
-            Task.detached(priority: .userInitiated) {
+            let producer = Task.detached(priority: .userInitiated) {
                 do {
                     let mergedHeaders = provider.headers.merging(extraHeaders) { _, new in new }
                     switch provider.type {
@@ -105,6 +105,7 @@ enum CloudChatClient {
                     }
                 }
             }
+            continuation.onTermination = { @Sendable _ in producer.cancel() }
         }
     }
 
